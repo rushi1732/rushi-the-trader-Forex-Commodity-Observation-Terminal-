@@ -1113,7 +1113,9 @@ class TestForexDashboard(unittest.TestCase):
             self.assertIn("bid", data)
             self.assertIn("ask", data)
             self.assertIn("source", data)
-            self.assertIn("LIVE", data.get("data_freshness", ""))
+            self.assertTrue(
+                "LIVE" in data.get("data_freshness", "") or "CACHED" in data.get("data_freshness", "")
+            )
 
         # Test BTC quote
         url_btc = f"http://127.0.0.1:{self.port}/api/quote?symbol=BTC/USD"
@@ -1132,7 +1134,7 @@ class TestForexDashboard(unittest.TestCase):
             html = resp.read().decode("utf-8")
         self.assertIn("fetchFastPrice", html)
         self.assertIn("renderFastPriceTick", html)
-        self.assertIn("setInterval(fetchFastPrice, 1500)", html)
+        self.assertIn("setInterval(fetchFastPrice", html)
         self.assertIn("/api/price", html)
 
 

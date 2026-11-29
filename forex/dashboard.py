@@ -2082,6 +2082,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     Risk Settings
                 </button>
 
+                <button id="btnCalibrate" class="btn" onclick="openCalibrateModal()" title="Calibrate Price to Match TradingView or Broker Exactly" style="border-color:rgba(245,158,11,0.5); color:var(--accent-amber); display:inline-flex; align-items:center; gap:6px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/><circle cx="12" cy="14" r="2"/><circle cx="6" cy="10" r="2"/><circle cx="18" cy="4" r="2"/></svg>
+                    <span id="calibBtnLabel">Calibrate (0.00)</span>
+                </button>
+
                 <button id="btnTwelveData" class="btn" onclick="openTwelveDataModal()" title="Twelve Data Direct Retail Spot Gold, Crypto & Forex API" style="border-color:rgba(16,185,129,0.5); color:var(--accent-green); display:inline-flex; align-items:center; gap:6px;">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                     Twelve Data Real-Time: <span id="tdStatusLabel" style="font-weight:700;">Connected</span>
@@ -2863,15 +2868,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
     </div>
 
-    <!-- Spot Gold Price Calibration Modal -->
+    <!-- Multi-Asset Price Calibration Modal (Gold & Bitcoin) -->
     <div id="calibrateModal" class="modal-overlay">
         <div class="modal-content" style="max-width: 480px;">
-            <h3 style="font-size:16px; margin-bottom:8px; display:flex; align-items:center; gap:8px;">
+            <h3 id="calibModalTitle" style="font-size:16px; margin-bottom:8px; display:flex; align-items:center; gap:8px;">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/><circle cx="12" cy="14" r="2"/><circle cx="6" cy="10" r="2"/><circle cx="18" cy="4" r="2"/></svg>
-                Spot Gold (XAU/USD) Price Calibration
+                Price Calibration
             </h3>
-            <p style="font-size:12px; color:var(--text-secondary); margin-bottom:14px; line-height:1.5;">
-                Retail spot brokers (TradingView, Exness, OANDA, MT4/MT5) may show slight spread variations. Synchronize this terminal to match your broker's exact live price in real time if desired.
+            <p id="calibModalDesc" style="font-size:12px; color:var(--text-secondary); margin-bottom:14px; line-height:1.5;">
+                Retail spot brokers and charting platforms (TradingView, JustMarkets, Exness, Binance) may show slight spread variations. Synchronize this terminal to match your broker's exact live price in real time.
             </p>
             <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; padding:12px; margin-bottom:14px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
@@ -2888,10 +2893,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             <div class="form-group" style="margin-bottom:12px;">
                 <label style="display:flex; justify-content:space-between;">
                     <span>Quick Match Target Broker Price ($ USD)</span>
-                    <span style="font-size:11px; color:var(--text-muted);">e.g. 3896.00</span>
+                    <span id="calibTargetHint" style="font-size:11px; color:var(--text-muted);">e.g. 59500.00</span>
                 </label>
                 <div style="display:flex; gap:8px;">
-                    <input id="calibTargetInput" type="number" step="0.01" class="form-control" placeholder="Price shown on broker (e.g. 3896.00)">
+                    <input id="calibTargetInput" type="number" step="0.01" class="form-control" placeholder="Price shown on broker (e.g. 59500.00)">
                     <button type="button" class="btn" style="white-space:nowrap; background:var(--accent-blue); color:#fff;" onclick="calcOffsetFromTarget()">Auto-Sync</button>
                 </div>
             </div>
@@ -3229,7 +3234,16 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const timeDisplay = document.getElementById('timeDisplay');
             const marketBadge = document.getElementById('marketBadge');
 
-            const mid = quote.mid || quote.last;
+            const curOff = isBtc ? (window.btcOffset || 0.0) : (window.goldOffset || 0.0);
+            let mid = quote.mid || quote.last;
+            let bid = quote.bid;
+            let ask = quote.ask;
+            if (!quote.offset && curOff !== 0.0) {
+                if (mid !== undefined && mid !== null) mid = Number(mid) + curOff;
+                if (bid !== undefined && bid !== null) bid = Number(bid) + curOff;
+                if (ask !== undefined && ask !== null) ask = Number(ask) + curOff;
+            }
+
             if (priceMid && mid !== undefined && mid !== null) {
                 const newPrice = Number(mid);
                 const prevPrice = lastRenderedPrice;
@@ -3244,18 +3258,21 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 lastRenderedPrice = newPrice;
             }
 
-            if (priceBid && quote.bid !== undefined) priceBid.textContent = Number(quote.bid).toFixed(decimals);
-            if (priceAsk && quote.ask !== undefined) priceAsk.textContent = Number(quote.ask).toFixed(decimals);
+            if (priceBid && bid !== undefined) priceBid.textContent = Number(bid).toFixed(decimals);
+            if (priceAsk && ask !== undefined) priceAsk.textContent = Number(ask).toFixed(decimals);
 
             if (spreadDisplay && quote.spread_pips !== undefined) {
-                const diffUsd = Math.abs((quote.ask || mid) - (quote.bid || mid));
+                const diffUsd = Math.abs((ask || mid) - (bid || mid));
                 spreadDisplay.textContent = Number(quote.spread_pips).toFixed(1) + ' pips ($' + diffUsd.toFixed(decimals) + ')';
             }
             if (sourceDisplay && quote.source) {
                 sourceDisplay.textContent = quote.source;
             }
             if (freshnessDisplay) {
-                freshnessDisplay.innerHTML = '<span style="color:var(--accent-green); font-weight:700;">● LIVE (0s ago)</span>';
+                const freshText = quote.data_freshness || 'LIVE (0s ago)';
+                const isCached = freshText.includes('CACHED');
+                const dotColor = isCached ? 'var(--accent-amber)' : 'var(--accent-green)';
+                freshnessDisplay.innerHTML = `<span style="color:${dotColor}; font-weight:700;">● ${freshText}</span>`;
             }
             if (timeDisplay) {
                 timeDisplay.textContent = new Date().toLocaleTimeString() + ' (Live Spot)';
@@ -3408,6 +3425,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         function onPairChange() {
             const sym = document.getElementById('pairSelect').value;
             const normSym = normalizeSym(sym);
+            updateCalibrationUI();
             tdLiveTick = tdLiveTicks[normSym] || null;
             if (tdLiveTick) {
                 renderLiveRealtimeTick(tdLiveTick);
@@ -6274,39 +6292,76 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         /* -------------------------------------------------------------
-           Spot Gold Price Calibration (XAU/USD)
+           Multi-Asset Price Calibration (Gold XAU/USD & Bitcoin BTC/USD)
            ------------------------------------------------------------- */
         window.goldOffset = parseFloat(localStorage.getItem('gold_price_offset') || '0.0');
         window.goldBroker = localStorage.getItem('gold_broker_label') || 'Spot Broker';
+        window.btcOffset = parseFloat(localStorage.getItem('btc_price_offset') || '0.0');
+        window.btcBroker = localStorage.getItem('btc_broker_label') || 'TradingView / Broker Spot';
 
         function updateCalibrationUI() {
-            const off = window.goldOffset || 0.0;
-            const offStr = (off >= 0 ? '+' : '') + off.toFixed(2);
+            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
+            const isBtc = sym.includes('BTC');
+            const off = isBtc ? (window.btcOffset || 0.0) : (window.goldOffset || 0.0);
+            const broker = isBtc ? (window.btcBroker || 'TradingView / Broker Spot') : (window.goldBroker || 'Spot Broker');
+            const decimals = 2;
+            const offStr = (off >= 0 ? '+' : '') + off.toFixed(decimals);
+
+            const btnLabel = document.getElementById('calibBtnLabel');
+            if (btnLabel) btnLabel.textContent = off === 0 ? 'Calibrate (0.00)' : 'Calibrate (' + offStr + ')';
+
             const badge = document.getElementById('offsetBadge');
             if (badge) badge.textContent = off === 0 ? '0.00' : offStr;
+
             const goldOffsetDisplay = document.getElementById('goldOffsetDisplay');
             if (goldOffsetDisplay) goldOffsetDisplay.textContent = off === 0 ? '0.00' : offStr;
+
             const goldBrokerDisplay = document.getElementById('goldBrokerDisplay');
-            if (goldBrokerDisplay) goldBrokerDisplay.textContent = off === 0 ? 'Exact Spot' : (window.goldBroker || 'Spot Broker');
+            if (goldBrokerDisplay) goldBrokerDisplay.textContent = off === 0 ? 'Exact Spot' : broker;
+
             const calibOffsetInput = document.getElementById('calibOffsetInput');
-            if (calibOffsetInput) calibOffsetInput.value = off.toFixed(2);
+            if (calibOffsetInput) calibOffsetInput.value = off.toFixed(decimals);
+
             const calibBrokerInput = document.getElementById('calibBrokerInput');
-            if (calibBrokerInput && window.goldBroker) calibBrokerInput.value = window.goldBroker;
+            if (calibBrokerInput) calibBrokerInput.value = broker;
+
+            const calibModalTitle = document.getElementById('calibModalTitle');
+            if (calibModalTitle) {
+                calibModalTitle.innerHTML = isBtc
+                    ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/><circle cx="12" cy="14" r="2"/><circle cx="6" cy="10" r="2"/><circle cx="18" cy="4" r="2"/></svg> Bitcoin (BTC/USD) Price Calibration'
+                    : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/><circle cx="12" cy="14" r="2"/><circle cx="6" cy="10" r="2"/><circle cx="18" cy="4" r="2"/></svg> Spot Gold (XAU/USD) Price Calibration';
+            }
+
+            const calibTargetHint = document.getElementById('calibTargetHint');
+            if (calibTargetHint) {
+                calibTargetHint.textContent = isBtc ? 'e.g. 59500.00' : 'e.g. 2750.00';
+            }
         }
 
         function openCalibrateModal() {
             updateCalibrationUI();
+            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
+            const isBtc = sym.includes('BTC');
+            const decimals = 2;
+            const curOff = isBtc ? (window.btcOffset || 0.0) : (window.goldOffset || 0.0);
+
             let rawPrice = null;
-            if (goldLiveTick && goldLiveTick.raw_last) {
-                rawPrice = goldLiveTick.raw_last;
+            const curTick = tdLiveTicks[normalizeSym(sym)];
+            if (curTick && curTick.raw_last) {
+                rawPrice = curTick.raw_last;
+            } else if (curTick && curTick.last) {
+                rawPrice = curTick.last - curOff;
             } else if (currentObservation && currentObservation.indicative_mid) {
-                rawPrice = currentObservation.indicative_mid - (window.goldOffset || 0.0);
+                rawPrice = currentObservation.indicative_mid - curOff;
+            } else if (lastRenderedPrice) {
+                rawPrice = lastRenderedPrice - curOff;
             }
+
             const calibRawEl = document.getElementById('calibRawPrice');
             const calibEffEl = document.getElementById('calibEffectivePrice');
             if (rawPrice !== null) {
-                if (calibRawEl) calibRawEl.textContent = rawPrice.toFixed(2);
-                if (calibEffEl) calibEffEl.textContent = (rawPrice + (window.goldOffset || 0.0)).toFixed(2);
+                if (calibRawEl) calibRawEl.textContent = rawPrice.toFixed(decimals);
+                if (calibEffEl) calibEffEl.textContent = (rawPrice + curOff).toFixed(decimals);
             }
             document.getElementById('calibrateModal').classList.add('active');
         }
@@ -6318,39 +6373,59 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         function calcOffsetFromTarget() {
             const targetVal = parseFloat(document.getElementById('calibTargetInput').value);
             if (isNaN(targetVal) || targetVal <= 0) {
-                alert("Please enter a valid target broker price (e.g. 3896.00)");
+                alert("Please enter a valid target broker price (e.g. 59500.00 or 2750.00)");
                 return;
             }
+            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
+            const isBtc = sym.includes('BTC');
+            const curOff = isBtc ? (window.btcOffset || 0.0) : (window.goldOffset || 0.0);
+
             let rawPrice = null;
-            if (goldLiveTick && goldLiveTick.raw_last) {
-                rawPrice = goldLiveTick.raw_last;
+            const curTick = tdLiveTicks[normalizeSym(sym)];
+            if (curTick && curTick.raw_last) {
+                rawPrice = curTick.raw_last;
+            } else if (curTick && curTick.last) {
+                rawPrice = curTick.last - curOff;
             } else if (currentObservation && currentObservation.indicative_mid) {
-                rawPrice = currentObservation.indicative_mid - (window.goldOffset || 0.0);
+                rawPrice = currentObservation.indicative_mid - curOff;
+            } else if (lastRenderedPrice) {
+                rawPrice = lastRenderedPrice - curOff;
             }
+
             if (rawPrice === null || rawPrice <= 0) {
-                alert("Live tick not yet received. Please wait 1-2 seconds and try again.");
-                return;
+                rawPrice = targetVal;
             }
+
             const calculatedOffset = targetVal - rawPrice;
             document.getElementById('calibOffsetInput').value = calculatedOffset.toFixed(2);
             document.getElementById('calibEffectivePrice').textContent = targetVal.toFixed(2);
         }
 
         async function saveCalibration() {
+            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
+            const isBtc = sym.includes('BTC');
             const off = parseFloat(document.getElementById('calibOffsetInput').value) || 0.0;
-            const broker = document.getElementById('calibBrokerInput').value.trim() || 'Spot Broker';
+            const broker = document.getElementById('calibBrokerInput').value.trim() || (isBtc ? 'TradingView / Broker Spot' : 'Spot Broker');
             const targetVal = parseFloat(document.getElementById('calibTargetInput').value) || 0.0;
 
-            window.goldOffset = off;
-            window.goldBroker = broker;
-            localStorage.setItem('gold_price_offset', off.toString());
-            localStorage.setItem('gold_broker_label', broker);
+            if (isBtc) {
+                window.btcOffset = off;
+                window.btcBroker = broker;
+                localStorage.setItem('btc_price_offset', off.toString());
+                localStorage.setItem('btc_broker_label', broker);
+            } else {
+                window.goldOffset = off;
+                window.goldBroker = broker;
+                localStorage.setItem('gold_price_offset', off.toString());
+                localStorage.setItem('gold_broker_label', broker);
+            }
 
             try {
                 await fetch('/api/calibrate', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
+                        symbol: sym,
                         offset: off,
                         target_broker: broker,
                         target_price: targetVal
@@ -6362,16 +6437,22 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
             updateCalibrationUI();
 
-            if (goldLiveTick && goldLiveTick.raw_last) {
-                goldLiveTick.offset = off;
-                goldLiveTick.last = goldLiveTick.raw_last + off;
-                goldLiveTick.bid = goldLiveTick.raw_bid + off;
-                goldLiveTick.ask = goldLiveTick.raw_ask + off;
-                goldLiveTick.mid = goldLiveTick.last;
-                renderLiveGoldTick(goldLiveTick);
+            const curTick = tdLiveTicks[normalizeSym(sym)];
+            if (curTick) {
+                curTick.offset = off;
+                curTick.last = (curTick.raw_last || curTick.last) + off;
+                curTick.bid = (curTick.raw_bid || curTick.bid) + off;
+                curTick.ask = (curTick.raw_ask || curTick.ask) + off;
+                curTick.mid = curTick.last;
+                renderFastPriceTick(curTick);
+            } else if (lastRenderedPrice !== null) {
+                const newP = lastRenderedPrice + off;
+                const priceMid = document.getElementById('priceMid');
+                if (priceMid) priceMid.textContent = newP.toFixed(2);
             }
 
             closeCalibrateModal();
+            fetchFastPrice();
             fetchObservation();
             fetchChart();
         }
@@ -6384,24 +6465,17 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
         async function fetchCalibration() {
             try {
-                const res = await fetch('/api/calibrate');
-                const cal = await res.json();
-                if (cal && cal.offset !== undefined) {
-                    if (localStorage.getItem('gold_price_offset') === null) {
-                        window.goldOffset = cal.offset;
-                        window.goldBroker = cal.target_broker || 'Spot Broker';
-                    } else {
-                        fetch('/api/calibrate', {
-                            method: 'POST',
-                            headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({
-                                offset: window.goldOffset,
-                                target_broker: window.goldBroker
-                            })
-                        }).catch(() => {});
+                const res = await fetch('/api/calibrate?all=true');
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.gold && data.gold.offset !== undefined) {
+                        window.goldOffset = data.gold.offset;
                     }
+                    if (data.btc && data.btc.offset !== undefined) {
+                        window.btcOffset = data.btc.offset;
+                    }
+                    updateCalibrationUI();
                 }
-                updateCalibrationUI();
             } catch (e) {
                 updateCalibrationUI();
             }
@@ -6978,9 +7052,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 }
             });
 
-            // High-speed real-time price updates (every 1.5 seconds) for Indicative Market Price
+            // High-speed real-time price updates (every 4 seconds) for Indicative Market Price with rate-limit protection
             fetchFastPrice();
-            setInterval(fetchFastPrice, 1500);
+            setInterval(fetchFastPrice, 4000);
 
             // Polling interval 6 seconds for signals and market health
             setInterval(() => {
@@ -7250,13 +7324,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(MAJOR_PAIRS).encode("utf-8"))
             return
 
-        # 2B. API: Live High-Frequency Fast Price / Quote (Ultra Low-Latency)
+        # 2B. API: Live High-Frequency Fast Price / Quote (Ultra Low-Latency with Rate-Limit Protection)
         if path in ("/api/price", "/api/quote"):
             sym = params.get("symbol", ["XAU/USD"])[0]
             canon = normalize_symbol(sym)
             live = LIVE_TICKS.get(canon) if self.OFFLINE_DATA is None else None
             now_t = time.time()
-            if not live or (now_t - live.get("received_at", 0) >= 2.5):
+            if not live or (now_t - live.get("received_at", 0) >= 8.0):
                 if self.OFFLINE_DATA is None:
                     td_quote = fetch_twelve_data_quote(canon)
                     if td_quote:
@@ -7269,7 +7343,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                             "spread_pips": td_quote.get("spread_pips", 0.0),
                             "source": td_quote.get("feed", "Twelve Data Real-Time Spot Feed"),
                             "event_time": int(now_t * 1000),
-                            "received_at": now_t,
+                            "received_at": td_quote.get("timestamp", now_t),
                         }
                         LIVE_TICKS[canon] = live
                         save_cached_live_tick(canon, live)
@@ -7278,11 +7352,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             if not live:
                 live = load_cached_live_tick(canon) or {
                     "symbol": canon,
-                    "mid": 2750.0 if "XAU" in canon else 68000.0,
-                    "bid": 2749.8 if "XAU" in canon else 67990.0,
-                    "ask": 2750.2 if "XAU" in canon else 68010.0,
-                    "last": 2750.0 if "XAU" in canon else 68000.0,
-                    "spread_pips": 4.0 if "XAU" in canon else 20.0,
+                    "mid": 2750.0 if "XAU" in canon else 59500.0,
+                    "bid": 2749.8 if "XAU" in canon else 59495.0,
+                    "ask": 2750.2 if "XAU" in canon else 59505.0,
+                    "last": 2750.0 if "XAU" in canon else 59500.0,
+                    "spread_pips": 4.0 if "XAU" in canon else 10.0,
                     "source": "Twelve Data Real-Time (Retail Spot Feed)",
                     "event_time": int(now_t * 1000),
                     "received_at": now_t,
@@ -7291,7 +7365,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             res_obj = dict(live)
             if "source" not in res_obj or not res_obj["source"]:
                 res_obj["source"] = "Twelve Data Real-Time (Retail Spot Feed)" if "XAU" in canon else "Twelve Data Real-Time (Crypto Spot Feed)"
-            res_obj["data_freshness"] = "LIVE (0s ago)"
+            age_sec = max(0, int(now_t - float(live.get("received_at", now_t))))
+            res_obj["data_freshness"] = f"LIVE ({age_sec}s ago)" if age_sec < 15 else f"CACHED ({age_sec}s ago)"
+            res_obj["quote_age_seconds"] = age_sec
             if "XAU" in canon and GOLD_CALIBRATION["offset"] != 0.0:
                 c_off = GOLD_CALIBRATION["offset"]
                 res_obj["mid"] = round(res_obj["mid"] + c_off, 2)
@@ -7327,7 +7403,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         live = load_cached_live_tick(canon)
                     if live and normalize_symbol(live.get("symbol", "")) != canon:
                         live = None
-                    if not live or (time.time() - live.get("received_at", 0) >= 2.5):
+                    if not live or (time.time() - live.get("received_at", 0) >= 8.0):
                         td_quote = fetch_twelve_data_quote(canon)
                         if td_quote:
                             live = {
