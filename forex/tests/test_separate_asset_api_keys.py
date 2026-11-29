@@ -66,6 +66,33 @@ class TestSeparateAssetApiKeys(unittest.TestCase):
         self.assertEqual(cfg["btc_api_key"], "e9f0cd599a244d6993f735758958bc82")
         self.assertTrue(cfg.get("enabled", False))
 
+    def test_no_silent_fallback_on_api_failure(self):
+        """Verify that when Twelve Data fails and cache is empty, fetch_chart raises without falling back."""
+        from unittest.mock import patch
+        from forex.data import fetch_chart, _TD_CHART_CACHE
+
+        # Clear test cache for isolation
+        _TD_CHART_CACHE.pop("BTC/USD_5m", None)
+        _TD_CHART_CACHE.pop("XAU/USD_5m", None)
+
+        with patch("forex.data.fetch_twelve_data_chart", side_effect=ValueError("Twelve Data 429 Rate Limit")):
+            with patch("forex.data.os.path.exists", return_value=False):
+                with patch("forex.data.http_get") as mock_http:
+                    with self.assertRaises(RuntimeError) as ctx:
+                        fetch_chart("BTC/USD", interval="5m")
+                    self.assertIn("Silent fallback to old data providers is strictly disabled", str(ctx.exception))
+                    # Ensure Yahoo Finance / Binance endpoints were NEVER called
+                    mock_http.assert_not_called()
+
+        with patch("forex.data.fetch_twelve_data_chart", side_effect=ValueError("Twelve Data 429 Rate Limit")):
+            with patch("forex.data.os.path.exists", return_value=False):
+                with patch("forex.data.http_get") as mock_http:
+                    with self.assertRaises(RuntimeError) as ctx:
+                        fetch_chart("XAU/USD", interval="5m")
+                    self.assertIn("Silent fallback to old data providers is strictly disabled", str(ctx.exception))
+                    # Ensure Yahoo Finance / Binance endpoints were NEVER called
+                    mock_http.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

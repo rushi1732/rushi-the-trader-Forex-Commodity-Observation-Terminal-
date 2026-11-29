@@ -168,14 +168,12 @@ def get_api_key_for_symbol(symbol: str) -> str:
         os.environ.get("GOLD_API_KEY")
         or os.environ.get("TWELVEDATA_API_KEY_GOLD")
         or cfg.get("gold_api_key")
-        or cfg.get("api_key")
         or "73345dbfbdc94360af524b86732676d2"
     )
 
 
 _TD_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _TD_CHART_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_BINANCE_CHART_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
 
 def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) -> Optional[Dict[str, Any]]:
@@ -279,30 +277,63 @@ def fetch_chart(
                 with open(cache_path, "r", encoding="utf-8") as fh:
                     return parse_yahoo_chart(json.load(fh), canon)
 
-    # 3b. Real-Time Binance Stream for BTC/USD (0-latency TradingView 1:1 sync)
-    if offline_data is None and offline_file is None and "BTC" in canon:
+    # 3b. Real-Time Twelve Data Feed for Gold and BTC (strictly exclusive, no old sources or silent fallback)
+    if offline_data is None and offline_file is None and canon in ("XAU/USD", "BTC/USD"):
+        asset_key = get_api_key_for_symbol(canon)
         try:
-            bn_chart = fetch_binance_chart(symbol=canon, interval=interval)
-            if bn_chart and bn_chart.get("candles_count", 0) >= 30:
-                return bn_chart
-        except Exception:
-            pass
+            td_chart = fetch_twelve_data_chart(
+                symbol=canon,
+                interval=interval,
+                api_key=asset_key,
+            )
+            if td_chart and td_chart.get("candles_count", 0) >= 15:
+                return td_chart
+        except Exception as e:
+            cache_key = f"{canon}_{interval}"
+            cached = _TD_CHART_CACHE.get(cache_key)
+            if cached and cached[1].get("candles_count", 0) >= 15:
+                return dict(cached[1])
+            # Check persistent disk cache before failing
+            clean_sym = canon.replace("/", "_")
+            fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
+            if os.path.exists(fallback_file):
+                try:
+                    with open(fallback_file, "r", encoding="utf-8") as fh:
+                        disk_chart = json.load(fh)
+                    if disk_chart.get("candles") and len(disk_chart["candles"]) >= 15:
+                        disk_chart["source"] = f"Twelve Data (Cached Spot Feed - {'Gold' if 'XAU' in canon else 'Bitcoin'})"
+                        _TD_CHART_CACHE[cache_key] = (time.time(), disk_chart)
+                        return disk_chart
+                except Exception:
+                    pass
+            raise RuntimeError(
+                f"Twelve Data feed for {canon} failed: {e}. "
+                f"Dedicated key: {asset_key[:4]}...{asset_key[-4:] if len(asset_key) > 8 else ''}. "
+                "Silent fallback to old data providers is strictly disabled."
+            )
 
-    # 3c. Real-Time Twelve Data Feed (if enabled in twelvedata_config.json)
-    if offline_data is None and offline_file is None:
-        cfg = load_twelve_data_config()
-        if cfg.get("enabled"):
+        cache_key = f"{canon}_{interval}"
+        cached = _TD_CHART_CACHE.get(cache_key)
+        if cached and cached[1].get("candles_count", 0) >= 15:
+            return dict(cached[1])
+        # Check persistent disk cache before failing
+        clean_sym = canon.replace("/", "_")
+        fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
+        if os.path.exists(fallback_file):
             try:
-                asset_key = get_api_key_for_symbol(canon)
-                td_chart = fetch_twelve_data_chart(
-                    symbol=canon,
-                    interval=interval,
-                    api_key=asset_key,
-                )
-                if td_chart and td_chart.get("candles_count", 0) >= 30:
-                    return td_chart
+                with open(fallback_file, "r", encoding="utf-8") as fh:
+                    disk_chart = json.load(fh)
+                if disk_chart.get("candles") and len(disk_chart["candles"]) >= 15:
+                    disk_chart["source"] = f"Twelve Data (Cached Spot Feed - {'Gold' if 'XAU' in canon else 'Bitcoin'})"
+                    _TD_CHART_CACHE[cache_key] = (time.time(), disk_chart)
+                    return disk_chart
             except Exception:
                 pass
+        raise RuntimeError(
+            f"Twelve Data returned no candles for {canon}. "
+            f"Dedicated key: {asset_key[:4]}...{asset_key[-4:] if len(asset_key) > 8 else ''}. "
+            "Silent fallback to old data providers is strictly disabled."
+        )
 
     # 4. Live network fetch with query2 -> query1 fallback & retry
     endpoints = [

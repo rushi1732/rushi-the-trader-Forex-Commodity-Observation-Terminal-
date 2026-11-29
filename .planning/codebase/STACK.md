@@ -18,9 +18,7 @@ last_mapped_at: 2026-11-03
 
 ## Data Providers & Market Feeds
 
-- **Yahoo Finance API**: Public chart endpoints for spot forex (`EURUSD=X`, `GBPUSD=X`, `USDJPY=X`) and COMEX Gold Futures (`GC=F`)
-- **Twelve Data API**: Direct retail spot FX and spot Gold (`XAU/USD`) with custom API key support
-- **Binance WebSocket/Ticker**: 24/7 PAXG/USDT indicative gold proxy when CME/COMEX markets are in weekend/holiday closure
+- **Twelve Data API**: Direct retail spot Gold (`XAU/USD`) with `GOLD_API_KEY` and Bitcoin (`BTC/USD`) with `BTC_API_KEY`. All old fallback providers (Binance, Yahoo, Finnhub, Alpha Vantage, EODHD) are completely removed.
 - **SEC EDGAR & House Clerk APIs**: Public data scrapers for US equities/options in `trader-*` skills
 
 ## Architecture

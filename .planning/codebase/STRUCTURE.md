@@ -18,7 +18,7 @@ day-trader-skill-main/
 │   ├── config.json            # Base risk and account configuration
 │   ├── twelvedata_config.json # Twelve Data API settings
 │   ├── dashboard.py           # HTTP server and embedded web UI (port 8765)
-│   ├── data.py                # Yahoo Finance, Twelve Data & Binance fetcher
+│   ├── data.py                # Twelve Data price fetcher (Gold & BTC dedicated keys)
 │   ├── entry.py               # Bar-by-bar entry validation
 │   ├── exit.py                # Stop loss & take profit target planner
 │   ├── observe.py             # Live market observer & automated signal builder

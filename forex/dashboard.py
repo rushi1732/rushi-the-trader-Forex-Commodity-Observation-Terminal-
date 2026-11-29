@@ -24,7 +24,7 @@ from .sizer import size_position
 from .risk import validate_forex_trade
 from .sessions import is_market_open_for_symbol, get_active_sessions, utc_to_et
 from .observe import observe_pair, format_observation_report
-from .data import INDICATIVE_DISCLAIMER_GOLD, INDICATIVE_DISCLAIMER_FOREX, MAJOR_PAIRS, fetch_chart, fetch_twelve_data_quote, fetch_twelve_data_chart, load_twelve_data_config, get_api_key_for_symbol
+from .data import INDICATIVE_DISCLAIMER_GOLD, INDICATIVE_DISCLAIMER_FOREX, MAJOR_PAIRS, fetch_chart, fetch_twelve_data_quote, fetch_twelve_data_chart, load_twelve_data_config, get_api_key_for_symbol, _TD_CHART_CACHE
 from .backtest import calculate_ema, run_backtest
 from .signals import evaluate_confluence_signal, scan_all_pairs_confluence
 from .smc import analyze_smc
@@ -7257,32 +7257,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             live = LIVE_TICKS.get(canon) if self.OFFLINE_DATA is None else None
             now_t = time.time()
             if not live or (now_t - live.get("received_at", 0) >= 2.5):
-                if "BTC" in canon and self.OFFLINE_DATA is None:
-                    try:
-                        req_btc = urllib.request.Request("https://api.binance.com/api/v3/ticker/bookTicker?symbol=BTCUSDT", headers={"User-Agent": "Mozilla/5.0"})
-                        with urllib.request.urlopen(req_btc, timeout=2.0) as resp:
-                            btc_raw = json.loads(resp.read().decode())
-                            bid_b = float(btc_raw.get("bidPrice", 0.0))
-                            ask_b = float(btc_raw.get("askPrice", 0.0))
-                            mid_b = round((bid_b + ask_b) / 2.0, 2)
-                            live = {
-                                "symbol": canon,
-                                "mid": mid_b,
-                                "bid": bid_b,
-                                "ask": ask_b,
-                                "last": mid_b,
-                                "spread_pips": round(ask_b - bid_b, 1),
-                                "source": "Binance Real-Time Stream (Institutional Crypto Spot)",
-                                "event_time": int(now_t * 1000),
-                                "received_at": now_t,
-                            }
-                            LIVE_TICKS[canon] = live
-                            save_cached_live_tick(canon, live)
-                            update_journal_positions(mid_b, canon)
-                    except Exception:
-                        pass
-
-                if (not live or (now_t - live.get("received_at", 0) >= 2.5)) and self.OFFLINE_DATA is None:
+                if self.OFFLINE_DATA is None:
                     td_quote = fetch_twelve_data_quote(canon)
                     if td_quote:
                         live = {
@@ -7292,7 +7267,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                             "ask": td_quote["ask"],
                             "last": td_quote["last"],
                             "spread_pips": td_quote.get("spread_pips", 0.0),
-                            "source": td_quote.get("feed", "Twelve Data Real-Time (Retail Spot Feed)"),
+                            "source": td_quote.get("feed", "Twelve Data Real-Time Spot Feed"),
                             "event_time": int(now_t * 1000),
                             "received_at": now_t,
                         }
@@ -7353,43 +7328,21 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     if live and normalize_symbol(live.get("symbol", "")) != canon:
                         live = None
                     if not live or (time.time() - live.get("received_at", 0) >= 2.5):
-                        if "BTC" in canon:
-                            try:
-                                req_btc = urllib.request.Request("https://api.binance.com/api/v3/ticker/bookTicker?symbol=BTCUSDT", headers={"User-Agent": "Mozilla/5.0"})
-                                with urllib.request.urlopen(req_btc, timeout=2.0) as resp:
-                                    btc_raw = json.loads(resp.read().decode())
-                                    bid_b = float(btc_raw.get("bidPrice", 0.0))
-                                    ask_b = float(btc_raw.get("askPrice", 0.0))
-                                    mid_b = round((bid_b + ask_b) / 2.0, 2)
-                                    live = {
-                                        "symbol": canon,
-                                        "mid": mid_b,
-                                        "bid": bid_b,
-                                        "ask": ask_b,
-                                        "last": mid_b,
-                                        "spread_pips": round(ask_b - bid_b, 1),
-                                        "source": "Binance Real-Time Stream (Institutional Crypto Spot)",
-                                        "event_time": int(time.time() * 1000),
-                                        "received_at": time.time(),
-                                    }
-                                    LIVE_TICKS[canon] = live
-                                    save_cached_live_tick(canon, live)
-                            except Exception:
-                                pass
-                        if not live or (time.time() - live.get("received_at", 0) >= 2.5):
-                            td_quote = fetch_twelve_data_quote(canon)
-                            if td_quote:
-                                live = {
-                                    "symbol": canon,
-                                    "mid": td_quote["mid"],
-                                    "bid": td_quote["bid"],
-                                    "ask": td_quote["ask"],
-                                    "last": td_quote["last"],
-                                    "event_time": int(time.time() * 1000),
-                                    "received_at": time.time(),
-                                }
-                                LIVE_TICKS[canon] = live
-                                save_cached_live_tick(canon, live)
+                        td_quote = fetch_twelve_data_quote(canon)
+                        if td_quote:
+                            live = {
+                                "symbol": canon,
+                                "mid": td_quote["mid"],
+                                "bid": td_quote["bid"],
+                                "ask": td_quote["ask"],
+                                "last": td_quote["last"],
+                                "spread_pips": td_quote.get("spread_pips", 0.0),
+                                "source": td_quote.get("feed", "Twelve Data Real-Time Spot Feed"),
+                                "event_time": int(time.time() * 1000),
+                                "received_at": time.time(),
+                            }
+                            LIVE_TICKS[canon] = live
+                            save_cached_live_tick(canon, live)
 
                 obs = observe_pair(
                     sym,
@@ -7508,34 +7461,61 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             canon = normalize_symbol(sym)
             try:
                 chart = None
-                source_feed = "Yahoo Finance Indicative"
-                min_bars = 10 if self.OFFLINE_DATA is not None else 30
-                if TWELVE_DATA_CONFIG.get("enabled") and TWELVE_DATA_CONFIG.get("api_key") and self.OFFLINE_DATA is None:
-                    try:
-                        chart = fetch_twelve_data_chart(
-                            symbol=canon,
-                            interval=interval,
-                            api_key=TWELVE_DATA_CONFIG["api_key"],
-                            offline_data=self.OFFLINE_DATA,
-                        )
-                        if chart and len(chart.get("candles", [])) >= min_bars:
-                            source_feed = "Twelve Data (Retail Spot Live Feed)"
-                        else:
-                            chart = None
-                    except Exception:
-                        chart = None
-
-                if chart is None or len(chart.get("candles", [])) < min_bars:
-                    y_chart = fetch_chart(
+                source_feed = "Twelve Data Real-Time Spot Feed"
+                min_bars = 10 if self.OFFLINE_DATA is not None else 15
+                if self.OFFLINE_DATA is not None:
+                    chart = fetch_chart(
                         symbol=canon,
                         interval=interval,
                         range_period=range_period,
                         offline_data=self.OFFLINE_DATA,
                     )
-                    if y_chart and len(y_chart.get("candles", [])) > 0:
-                        chart = y_chart
-                        if "Twelve Data" not in source_feed:
-                            source_feed = "Yahoo Finance Indicative"
+                    source_feed = "Offline Test Feed"
+                else:
+                    asset_key = get_api_key_for_symbol(canon)
+                    try:
+                        chart = fetch_twelve_data_chart(
+                            symbol=canon,
+                            interval=interval,
+                            api_key=asset_key,
+                        )
+                        if chart and len(chart.get("candles", [])) >= min_bars:
+                            source_feed = f"Twelve Data Real-Time Spot Feed ({'Gold' if 'XAU' in canon else 'Bitcoin'})"
+                        else:
+                            chart = None
+                    except Exception:
+                        chart = None
+
+                    if chart is None or len(chart.get("candles", [])) < min_bars:
+                        cached_entry = _TD_CHART_CACHE.get(f"{canon}_{interval}")
+                        if cached_entry and len(cached_entry[1].get("candles", [])) >= min_bars:
+                            chart = cached_entry[1]
+                            source_feed = f"Twelve Data (Cached Spot Feed - {'Gold' if 'XAU' in canon else 'Bitcoin'})"
+                        else:
+                            from .data import FALLBACK_CHART_CACHE_DIR
+                            clean_sym = canon.replace("/", "_")
+                            fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
+                            if os.path.exists(fallback_file):
+                                try:
+                                    with open(fallback_file, "r", encoding="utf-8") as fh:
+                                        disk_chart = json.load(fh)
+                                    if disk_chart.get("candles") and len(disk_chart["candles"]) >= min_bars:
+                                        chart = disk_chart
+                                        source_feed = f"Twelve Data (Disk Cache - {'Gold' if 'XAU' in canon else 'Bitcoin'})"
+                                except Exception:
+                                    pass
+
+                    if chart is None or len(chart.get("candles", [])) < min_bars:
+                        self.send_response(503)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(json.dumps({
+                            "error": f"Twelve Data real-time feed unavailable for {canon}. Dedicated key configured. Old providers are disabled.",
+                            "status": "DISCONNECTED_OR_RATE_LIMITED",
+                            "provider": "Twelve Data",
+                            "symbol": canon,
+                        }).encode("utf-8"))
+                        return
 
                 candles = chart.get("candles", []) if chart else []
                 if len(candles) > 80:
@@ -7597,19 +7577,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 res = {
                     "symbol": canon,
                     "interval": interval,
-                    "source": obs.get("source", ("Twelve Data Real-Time (Retail Spot Feed)" if is_twelve_data else "Yahoo Finance Indicative")),
-                    "provider": "twelvedata" if is_twelve_data else "yahoo",
+                    "source": obs.get("source", f"Twelve Data Real-Time Spot Feed ({'Gold' if 'XAU' in canon else 'Bitcoin'})"),
+                    "provider": "twelvedata" if self.OFFLINE_DATA is None else "offline_test",
                     "is_gold": "XAU" in canon,
                     "is_btc": "BTC" in canon,
                     "calibrated_offset": calib_off,
                     "benchmark_notice": (
-                        f"Twelve Data Direct Retail Spot ({canon}) - Authentic Broker Spot Benchmark"
-                        if is_twelve_data
-                        else (
-                            "COMEX Gold Futures benchmark (GC=F) - not OTC spot XAU/USD"
-                            if "XAU" in canon
-                            else "Yahoo Finance FX (query2 indicative aggregate)"
-                        )
+                        "COMEX Gold Futures benchmark (GC=F) - not OTC spot XAU/USD"
+                        if self.OFFLINE_DATA is not None and "XAU" in canon
+                        else f"Twelve Data Direct Retail Spot ({canon}) - Authentic Broker Spot Benchmark"
                     ),
                     "candles": candles,
                     "ema9": ema9,

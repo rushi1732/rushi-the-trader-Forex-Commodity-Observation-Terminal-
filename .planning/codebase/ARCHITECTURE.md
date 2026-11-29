@@ -40,8 +40,7 @@ graph TD
    - Handles REST API requests (`/api/pairs`, `/api/observe`, `/api/chart`, `/api/backtest`, `/api/paper/*`, `/api/config`, `/api/calibrate`).
    - Maintains in-memory paper trading state and live ticks.
 2. **`forex/data.py`**:
-   - Multi-source price fetcher: Twelve Data, Yahoo Finance, Binance PAXG proxy.
-   - Robust fallback and retry logic.
+   - Dedicated price fetcher: Twelve Data real-time spot feed with separate keys for Gold and Bitcoin.
 3. **`forex/sessions.py`**:
    - Wall-clock session engine with daylight saving time calculations (London, New York, Tokyo, Sydney).
    - Market open/closed assertions for Spot Forex and COMEX Gold Futures.
