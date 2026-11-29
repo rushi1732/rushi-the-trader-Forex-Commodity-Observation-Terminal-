@@ -199,6 +199,9 @@ class TestInstitutionalSafetyGuards(unittest.TestCase):
         except Exception:
             return  # Skip if cache file not present
 
+        if not candles or len(candles) < 50:
+            return  # Skip if insufficient candles in cache
+
         trades = []
         active = None
 

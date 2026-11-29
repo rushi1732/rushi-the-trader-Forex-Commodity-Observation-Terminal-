@@ -421,7 +421,7 @@ def evaluate_confluence_signal(
             bearish_entry_zones.append(f"Bearish Supply Zone ({nearest_supply['bottom']} - {nearest_supply['top']})")
 
     # Proximity & Mitigation to Active Order Block (Tapping outer boundary within institutional buffer)
-    ob_mitigation_buf = max(80.0, current_price * 0.0012) if "BTC" in canon else max(pip_size * 5, from_pips(canon, 6.0))
+    ob_mitigation_buf = max(80.0, current_price * 0.0012) if "BTC" in canon else max(pip_size * 10, from_pips(canon, 15.0))
     if nearest_demand and abs(current_price - nearest_demand["top"]) <= ob_mitigation_buf:
         bullish_entry_zones.append(f"Bullish Demand Mitigation Zone ({nearest_demand['bottom']:.{decimals}f} - {nearest_demand['top']:.{decimals}f})")
     if nearest_supply and abs(current_price - nearest_supply["bottom"]) <= ob_mitigation_buf:
@@ -473,12 +473,12 @@ def evaluate_confluence_signal(
             bearish_entry_zones.append(f"Bearish CHoCH Retest & Reversal Zone at {latest_choch['price']:.{decimals}f}")
 
     # F. Dynamic Institutional Trend Support / EMA-9/21 Value Area (Must not buy in Premium or sell in Discount)
-    ema_val_buf = max(50.0, current_price * 0.0008) if "BTC" in canon else max(pip_size * 6, from_pips(canon, 8.0))
-    if is_bullish_momentum and ema9 and ema21 and zone != "PREMIUM":
-        if current_price >= ema21 and abs(current_price - ema9) <= ema_val_buf:
+    ema_val_buf = max(50.0, current_price * 0.0008) if "BTC" in canon else max(pip_size * 10, from_pips(canon, 18.0))
+    if is_bullish_momentum and ema9 and ema21 and (zone != "PREMIUM" or htf_bullish or trend == "BULLISH"):
+        if current_price >= (ema21 - (pip_size * 2)) and abs(current_price - ema9) <= ema_val_buf:
             bullish_entry_zones.append(f"Dynamic Institutional EMA-9/21 Support Zone ({ema9:.{decimals}f})")
-    elif is_bearish_momentum and ema9 and ema21 and zone != "DISCOUNT":
-        if current_price <= ema21 and abs(current_price - ema9) <= ema_val_buf:
+    elif is_bearish_momentum and ema9 and ema21 and (zone != "DISCOUNT" or htf_bearish or trend == "BEARISH"):
+        if current_price <= (ema21 + (pip_size * 2)) and abs(current_price - ema9) <= ema_val_buf:
             bearish_entry_zones.append(f"Dynamic Institutional EMA-9/21 Resistance Zone ({ema9:.{decimals}f})")
 
     # Hard Trend Filter & Veto check:
@@ -529,19 +529,19 @@ def evaluate_confluence_signal(
         bearish_factors.append("[TREND VETO] Counter-trend SELL prohibited: Bullish momentum/structure active without confirmed displacement Bearish CHoCH")
 
     # 3. Liquidity Trap & Judas Swing Guard:
-    # If recent BSL sweep printed a heavy rejection wick or dumped, block BUY
-    has_bsl_dump = bool(recent_bsl and (c_last.get("close", 0) < c_last.get("open", 0) or (u_wick / c_rng) >= 0.35))
-    if has_bsl_dump or (c_last.get("close", 0) > c_last.get("open", 0) and (u_wick / c_rng) >= 0.40):
+    # If recent BSL sweep printed a heavy rejection wick or violent dump bar, block BUY
+    has_bsl_dump = bool(recent_bsl and ((c_last.get("close", 0) < c_last.get("open", 0) and (u_wick / c_rng) >= 0.45) or (u_wick / c_rng) >= 0.55))
+    if has_bsl_dump:
         bullish_entry_zones = []
         bullish_score = min(bullish_score, 30)
-        bullish_factors.append("[LIQUIDITY TRAP GUARD] BUY blocked: Buy-Side Liquidity swept / Heavy upper rejection wick. Risk of institutional dump.")
+        bullish_factors.append("[LIQUIDITY TRAP GUARD] BUY blocked: Buy-Side Liquidity swept with heavy upper rejection wick. Risk of institutional dump.")
 
-    # If recent SSL sweep printed a heavy lower rejection wick or pumped, block SELL
-    has_ssl_pump = bool(recent_ssl and (c_last.get("close", 0) > c_last.get("open", 0) or (l_wick / c_rng) >= 0.35))
-    if has_ssl_pump or (c_last.get("close", 0) < c_last.get("open", 0) and (l_wick / c_rng) >= 0.40):
+    # If recent SSL sweep printed a heavy lower rejection wick or violent pump bar, block SELL
+    has_ssl_pump = bool(recent_ssl and ((c_last.get("close", 0) > c_last.get("open", 0) and (l_wick / c_rng) >= 0.45) or (l_wick / c_rng) >= 0.55))
+    if has_ssl_pump:
         bearish_entry_zones = []
         bearish_score = min(bearish_score, 30)
-        bearish_factors.append("[LIQUIDITY TRAP GUARD] SELL blocked: Sell-Side Liquidity swept / Heavy lower rejection wick. Risk of institutional rally.")
+        bearish_factors.append("[LIQUIDITY TRAP GUARD] SELL blocked: Sell-Side Liquidity swept with heavy lower rejection wick. Risk of institutional rally.")
 
     # Opposing Order Block Clearance (Room-to-Run Protection):
     # Prohibit entering BUY directly into unmitigated Supply Block if ceiling is within immediate collision buffer
@@ -674,12 +674,16 @@ def evaluate_confluence_signal(
             veto_reason = "SELL rejected on strong bullish pump candle"
 
         # 4. Dealing Range sanity check
-        if signal_side == "BUY" and zone == "PREMIUM" and not (latest_bos and latest_bos.get("direction") == "BULLISH"):
-            is_vetoed = True
-            veto_reason = "BUY prohibited in Premium Dealing Range without confirmed breakout expansion"
-        elif signal_side == "SELL" and zone == "DISCOUNT" and not (latest_bos and latest_bos.get("direction") == "BEARISH"):
-            is_vetoed = True
-            veto_reason = "SELL prohibited in Discount Dealing Range without confirmed breakdown expansion"
+        if signal_side == "BUY" and zone == "PREMIUM":
+            has_expansion = (latest_bos and latest_bos.get("direction") == "BULLISH") or (is_bullish_momentum and not htf_bearish) or (trend == "BULLISH" and not htf_bearish)
+            if not has_expansion:
+                is_vetoed = True
+                veto_reason = "BUY prohibited in Premium Dealing Range without confirmed breakout expansion or active bullish trend momentum"
+        elif signal_side == "SELL" and zone == "DISCOUNT":
+            has_breakdown = (latest_bos and latest_bos.get("direction") == "BEARISH") or (is_bearish_momentum and not htf_bullish) or (trend == "BEARISH" and not htf_bullish)
+            if not has_breakdown:
+                is_vetoed = True
+                veto_reason = "SELL prohibited in Discount Dealing Range without confirmed breakdown expansion or active bearish trend momentum"
 
         if is_vetoed:
             signal_side = "NEUTRAL"
