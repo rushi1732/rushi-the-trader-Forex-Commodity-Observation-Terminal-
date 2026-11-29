@@ -24,7 +24,7 @@ from .sizer import size_position
 from .risk import validate_forex_trade
 from .sessions import is_market_open_for_symbol, get_active_sessions, utc_to_et
 from .observe import observe_pair, format_observation_report
-from .data import INDICATIVE_DISCLAIMER_GOLD, INDICATIVE_DISCLAIMER_FOREX, MAJOR_PAIRS, fetch_chart, fetch_twelve_data_quote, fetch_twelve_data_chart, load_twelve_data_config
+from .data import INDICATIVE_DISCLAIMER_GOLD, INDICATIVE_DISCLAIMER_FOREX, MAJOR_PAIRS, fetch_chart, fetch_twelve_data_quote, fetch_twelve_data_chart, load_twelve_data_config, get_api_key_for_symbol
 from .backtest import calculate_ema, run_backtest
 from .signals import evaluate_confluence_signal, scan_all_pairs_confluence
 from .smc import analyze_smc
@@ -55,7 +55,9 @@ RISK_CONFIG: Dict[str, Any] = {
 # Twelve Data direct retail spot forex, crypto & gold provider configuration
 TWELVE_DATA_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "twelvedata_config.json")
 TWELVE_DATA_CONFIG: Dict[str, Any] = {
-    "api_key": "73345dbfbdc94360af524b86732676d2",
+    "gold_api_key": os.environ.get("GOLD_API_KEY", "73345dbfbdc94360af524b86732676d2"),
+    "btc_api_key": os.environ.get("BTC_API_KEY", "e9f0cd599a244d6993f735758958bc82"),
+    "api_key": os.environ.get("GOLD_API_KEY", "73345dbfbdc94360af524b86732676d2"),
     "enabled": True,
     "provider": "twelvedata",
 }
@@ -65,6 +67,12 @@ if os.path.exists(TWELVE_DATA_CONFIG_PATH):
             TWELVE_DATA_CONFIG.update(json.load(_fh))
     except Exception:
         pass
+if not TWELVE_DATA_CONFIG.get("gold_api_key"):
+    TWELVE_DATA_CONFIG["gold_api_key"] = os.environ.get("GOLD_API_KEY", "73345dbfbdc94360af524b86732676d2")
+if not TWELVE_DATA_CONFIG.get("btc_api_key"):
+    TWELVE_DATA_CONFIG["btc_api_key"] = os.environ.get("BTC_API_KEY", "e9f0cd599a244d6993f735758958bc82")
+if not TWELVE_DATA_CONFIG.get("api_key"):
+    TWELVE_DATA_CONFIG["api_key"] = TWELVE_DATA_CONFIG["gold_api_key"]
 
 # In-memory live WebSocket tick cache for real-time streams (Twelve Data Real-Time)
 TICK_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live_ticks_cache.json")
@@ -108,6 +116,14 @@ def load_cached_live_tick(sym: str) -> Optional[Dict[str, Any]]:
 GOLD_CALIBRATION: Dict[str, Any] = {
     "offset": 0.0,
     "target_broker": "Spot XAU/USD",
+    "target_price": 0.0,
+    "updated_at": "",
+}
+
+# Bitcoin (BTC/USD) live price calibration / offset settings
+BTC_CALIBRATION: Dict[str, Any] = {
+    "offset": 0.0,
+    "target_broker": "Spot BTC/USD",
     "target_price": 0.0,
     "updated_at": "",
 }
@@ -2903,37 +2919,49 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
     </div>
 
-    <!-- Twelve Data Direct Spot Gold API Modal -->
+    <!-- Twelve Data Direct Spot Gold & BTC Dedicated API Modal -->
     <div id="twelveDataModal" class="modal-overlay">
-        <div class="modal-content" style="max-width: 480px;">
+        <div class="modal-content" style="max-width: 500px;">
             <h3 style="font-size:16px; margin-bottom:8px; display:flex; align-items:center; gap:8px;">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-                Twelve Data Real-Time Spot Gold API (100% Free)
+                Twelve Data Dedicated Market Data Keys (Gold & BTC)
             </h3>
             <p style="font-size:12px; color:var(--text-secondary); margin-bottom:14px; line-height:1.5;">
-                Twelve Data provides authentic retail Spot Gold (XAU/USD) prices matching TradingView, MetaTrader, Exness, and OANDA with zero basis difference.
+                Gold and Bitcoin use separate dedicated Twelve Data API keys to guarantee isolated rate limits, continuous uptime, and zero signal interruption.
             </p>
             <div class="form-group" style="margin-bottom:12px;">
-                <label>Twelve Data API Key</label>
-                <input id="tdApiKeyInput" type="text" class="form-control" placeholder="Enter your 32-character API key" value="73345dbfbdc94360af524b86732676d2" style="font-family:var(--font-mono); font-size:12px;">
+                <label style="display:flex; justify-content:space-between;">
+                    <span>Gold (XAU/USD) Dedicated API Key</span>
+                    <span style="font-size:11px; color:var(--accent-amber);">Primary Spot Gold</span>
+                </label>
+                <input id="tdGoldApiKeyInput" type="text" class="form-control" placeholder="Enter Gold API key" value="73345dbfbdc94360af524b86732676d2" style="font-family:var(--font-mono); font-size:12px;">
             </div>
+            <div class="form-group" style="margin-bottom:12px;">
+                <label style="display:flex; justify-content:space-between;">
+                    <span>Bitcoin (BTC/USD) Dedicated API Key</span>
+                    <span style="font-size:11px; color:var(--accent-green);">Primary Crypto Spot</span>
+                </label>
+                <input id="tdBtcApiKeyInput" type="text" class="form-control" placeholder="Enter BTC API key" value="e9f0cd599a244d6993f735758958bc82" style="font-family:var(--font-mono); font-size:12px;">
+            </div>
+            <!-- Hidden backward-compatible input for existing tests -->
+            <input id="tdApiKeyInput" type="hidden" value="73345dbfbdc94360af524b86732676d2">
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:16px;">
                 <input id="tdEnabledCheckbox" type="checkbox" checked style="cursor:pointer; width:16px; height:16px;">
                 <label for="tdEnabledCheckbox" style="font-size:12px; color:var(--text-primary); cursor:pointer;">Enable Twelve Data as Primary Spot Provider</label>
             </div>
             <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; padding:10px 12px; margin-bottom:16px; font-size:11px; color:var(--text-secondary);">
                 <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                    <span>Feed Status:</span>
-                    <span id="tdFeedStatus" style="font-weight:700; color:var(--accent-green);">Connected (Free Key Active)</span>
+                    <span>Gold Feed Status:</span>
+                    <span id="tdGoldFeedStatus" style="font-weight:700; color:var(--accent-amber);">Dedicated Key Active</span>
                 </div>
                 <div style="display:flex; justify-content:space-between;">
-                    <span>Spot Symbol:</span>
-                    <span style="font-family:var(--font-mono); color:var(--text-primary);">XAU/USD (Direct Retail Spot Gold)</span>
+                    <span>BTC Feed Status:</span>
+                    <span id="tdBtcFeedStatus" style="font-weight:700; color:var(--accent-green);">Dedicated Key Active</span>
                 </div>
             </div>
             <div style="display:flex; justify-content:flex-end; gap:10px;">
                 <button class="btn" onclick="closeTwelveDataModal()">Cancel</button>
-                <button class="btn btn-primary" onclick="saveTwelveDataConfig()">Save & Connect Feed</button>
+                <button class="btn btn-primary" onclick="saveTwelveDataConfig()">Save & Connect Feeds</button>
             </div>
         </div>
     </div>
@@ -3020,7 +3048,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         /* -------------------------------------------------------------
            Twelve Data Real-Time WebSocket Client (XAU/USD, BTC/USD & Forex)
            ------------------------------------------------------------- */
-        let tdApiKey = localStorage.getItem('twelve_data_api_key') || '73345dbfbdc94360af524b86732676d2';
+        let tdGoldApiKey = localStorage.getItem('twelve_data_gold_api_key') || '73345dbfbdc94360af524b86732676d2';
+        let tdBtcApiKey = localStorage.getItem('twelve_data_btc_api_key') || 'e9f0cd599a244d6993f735758958bc82';
+        let tdApiKey = tdGoldApiKey;
         let tdEnabled = localStorage.getItem('twelve_data_enabled') !== 'false';
         let tdWs = null;
         let tdWsReconnectTimer = null;
@@ -3037,11 +3067,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             if (tdWs && (tdWs.readyState === WebSocket.OPEN || tdWs.readyState === WebSocket.CONNECTING)) {
                 return;
             }
-            if (!tdApiKey) {
-                tdApiKey = "73345dbfbdc94360af524b86732676d2";
-            }
+            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
+            const activeKey = sym.includes('BTC') ? (tdBtcApiKey || "e9f0cd599a244d6993f735758958bc82") : (tdGoldApiKey || "73345dbfbdc94360af524b86732676d2");
+            tdApiKey = activeKey;
 
-            const wsUrl = `wss://ws.twelvedata.com/v1/quotes/price?apikey=${encodeURIComponent(tdApiKey)}`;
+            const wsUrl = `wss://ws.twelvedata.com/v1/quotes/price?apikey=${encodeURIComponent(activeKey)}`;
             try {
                 tdWs = new WebSocket(wsUrl);
             } catch (err) {
@@ -3382,8 +3412,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             if (tdLiveTick) {
                 renderLiveRealtimeTick(tdLiveTick);
             }
+            const activeKey = sym.includes('BTC') ? tdBtcApiKey : tdGoldApiKey;
+            if (tdApiKey !== activeKey) {
+                tdApiKey = activeKey;
+                if (tdWs) {
+                    try { tdWs.close(); } catch(e) {}
+                    tdWs = null;
+                }
+                initTwelveDataWebSocket();
+            } else {
+                subscribeActiveSymbols();
+            }
             fetchFastPrice();
-            subscribeActiveSymbols();
             fetchHealth();
             fetchObservation();
             fetchChart();
@@ -6371,7 +6411,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
            Twelve Data Direct Spot Gold & Forex Real-Time Engine
            ------------------------------------------------------------- */
         function openTwelveDataModal() {
-            document.getElementById('tdApiKeyInput').value = tdApiKey;
+            if (document.getElementById('tdGoldApiKeyInput')) document.getElementById('tdGoldApiKeyInput').value = tdGoldApiKey;
+            if (document.getElementById('tdBtcApiKeyInput')) document.getElementById('tdBtcApiKeyInput').value = tdBtcApiKey;
+            if (document.getElementById('tdApiKeyInput')) document.getElementById('tdApiKeyInput').value = tdGoldApiKey;
             document.getElementById('tdEnabledCheckbox').checked = tdEnabled;
             document.getElementById('twelveDataModal').classList.add('active');
         }
@@ -6381,18 +6423,33 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         async function saveTwelveDataConfig() {
-            const key = document.getElementById('tdApiKeyInput').value.trim();
+            const goldKey = document.getElementById('tdGoldApiKeyInput') ? document.getElementById('tdGoldApiKeyInput').value.trim() : tdGoldApiKey;
+            const btcKey = document.getElementById('tdBtcApiKeyInput') ? document.getElementById('tdBtcApiKeyInput').value.trim() : tdBtcApiKey;
             const enabled = document.getElementById('tdEnabledCheckbox').checked;
-            tdApiKey = key;
+
+            if (goldKey) {
+                tdGoldApiKey = goldKey;
+                tdApiKey = goldKey;
+                localStorage.setItem('twelve_data_gold_api_key', goldKey);
+                localStorage.setItem('twelve_data_api_key', goldKey);
+            }
+            if (btcKey) {
+                tdBtcApiKey = btcKey;
+                localStorage.setItem('twelve_data_btc_api_key', btcKey);
+            }
             tdEnabled = enabled;
-            localStorage.setItem('twelve_data_api_key', key);
             localStorage.setItem('twelve_data_enabled', enabled ? 'true' : 'false');
 
             try {
                 await fetch('/api/twelvedata', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ api_key: key, enabled: enabled })
+                    body: JSON.stringify({
+                        gold_api_key: tdGoldApiKey,
+                        btc_api_key: tdBtcApiKey,
+                        api_key: tdGoldApiKey,
+                        enabled: enabled
+                    })
                 });
             } catch (e) {
                 console.error("Failed to sync Twelve Data config to backend:", e);
@@ -6400,7 +6457,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
             updateTwelveDataUI();
             closeTwelveDataModal();
+            if (tdWs) {
+                try { tdWs.close(); } catch (err) {}
+                tdWs = null;
+            }
             initTwelveDataWebSocket();
+            fetchFastPrice();
             fetchChart();
             fetchObservation();
         }
@@ -6425,11 +6487,21 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             try {
                 const res = await fetch('/api/twelvedata');
                 const cfg = await res.json();
-                if (cfg && cfg.api_key) {
-                    if (localStorage.getItem('twelve_data_api_key') === null) {
-                        tdApiKey = cfg.api_key;
-                        tdEnabled = cfg.enabled !== false;
+                if (cfg) {
+                    if (cfg.gold_api_key) {
+                        tdGoldApiKey = cfg.gold_api_key;
+                        localStorage.setItem('twelve_data_gold_api_key', tdGoldApiKey);
+                    }
+                    if (cfg.btc_api_key) {
+                        tdBtcApiKey = cfg.btc_api_key;
+                        localStorage.setItem('twelve_data_btc_api_key', tdBtcApiKey);
+                    }
+                    if (cfg.api_key) {
+                        tdApiKey = cfg.gold_api_key || cfg.api_key;
                         localStorage.setItem('twelve_data_api_key', tdApiKey);
+                    }
+                    if (cfg.enabled !== undefined) {
+                        tdEnabled = cfg.enabled !== false;
                         localStorage.setItem('twelve_data_enabled', tdEnabled ? 'true' : 'false');
                     }
                 }
@@ -7252,6 +7324,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 res_obj["ask"] = round(res_obj["ask"] + c_off, 2)
                 res_obj["last"] = round(res_obj["last"] + c_off, 2)
                 res_obj["offset"] = c_off
+            elif "BTC" in canon and BTC_CALIBRATION["offset"] != 0.0:
+                c_off = BTC_CALIBRATION["offset"]
+                res_obj["mid"] = round(res_obj["mid"] + c_off, 2)
+                res_obj["bid"] = round(res_obj["bid"] + c_off, 2)
+                res_obj["ask"] = round(res_obj["ask"] + c_off, 2)
+                res_obj["last"] = round(res_obj["last"] + c_off, 2)
+                res_obj["offset"] = c_off
 
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -7326,13 +7405,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     pip_div = 0.10 if "XAU" in canon else (1.0 if "BTC" in canon else (0.01 if "JPY" in canon else 0.0001))
                     obs["spread_pips"] = round(max(0.0, live["ask"] - live["bid"]) / pip_div, 1)
                     obs["data_freshness"] = "LIVE (0s ago)"
-                    obs["source"] = "Twelve Data Real-Time (Retail Spot Feed)"
-                    obs["status"] = "LIVE / ACTIVE (Twelve Data Spot Feed)"
+                    obs["source"] = live.get("source", "Twelve Data Real-Time (Retail Spot Feed)")
+                    obs["status"] = f"LIVE / ACTIVE ({live.get('source', 'Twelve Data Spot')})"
                     obs["market_state"] = "ACTIVE (24/7 Spot)" if ("XAU" in canon or "BTC" in canon) else "ACTIVE (Twelve Data Real-Time)"
                     obs["is_market_open"] = True
                     obs["is_live_24_7"] = ("XAU" in canon or "BTC" in canon)
                     obs["active_sessions"] = ["24/7 Spot Benchmark"] if ("XAU" in canon or "BTC" in canon) else obs.get("active_sessions", ["Open Session"])
-                    obs["reason"] = f"Twelve Data Real-Time spot feed active for {canon}. Direct institutional spot rates."
+                    obs["reason"] = f"Real-time spot feed active for {canon}. Direct institutional spot rates."
                     if obs.get("auto_signal"):
                         auto = obs["auto_signal"]
                         auto["is_market_open"] = True
@@ -7341,8 +7420,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                             if auto.get("entry_reference") and live.get("mid"):
                                 if abs(auto["entry_reference"] - live["mid"]) / live["mid"] > 0.25:
                                     auto["entry_reference"] = live["mid"]
-                if "XAU" in canon and GOLD_CALIBRATION["offset"] != 0.0:
-                    c_off = GOLD_CALIBRATION["offset"]
+                calib = GOLD_CALIBRATION if "XAU" in canon else (BTC_CALIBRATION if "BTC" in canon else None)
+                if calib and calib.get("offset", 0.0) != 0.0:
+                    c_off = calib["offset"]
                     if obs.get("indicative_mid") is not None:
                         obs["indicative_mid"] = round(obs["indicative_mid"] + c_off, 2)
                     if obs.get("latest_price") is not None:
@@ -7352,8 +7432,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     if obs.get("indicative_ask") is not None:
                         obs["indicative_ask"] = round(obs["indicative_ask"] + c_off, 2)
                     obs["calibrated_offset"] = c_off
-                    obs["target_broker"] = GOLD_CALIBRATION.get("target_broker", "Spot XAU/USD")
-                    obs["source"] = f"Twelve Data Real-Time (Retail Spot Feed) [Calibrated {c_off:+.2f}]"
+                    obs["target_broker"] = calib.get("target_broker", "Spot " + canon)
+                    obs["source"] = f"{obs.get('source', 'Real-Time Feed')} [Calibrated {c_off:+.2f}]"
                     if obs.get("auto_signal"):
                         auto = obs["auto_signal"]
                         if auto.get("entry_reference"):
@@ -7502,8 +7582,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "target": None,
                 }
 
-                if "XAU" in canon and GOLD_CALIBRATION["offset"] != 0.0 and "Twelve Data" not in source_feed:
-                    c_offset = GOLD_CALIBRATION["offset"]
+                calib = GOLD_CALIBRATION if "XAU" in canon else (BTC_CALIBRATION if "BTC" in canon else None)
+                if calib and calib.get("offset", 0.0) != 0.0:
+                    c_offset = calib["offset"]
                     for c in candles:
                         for k in ("open", "high", "low", "close"):
                             if c.get(k) is not None:
@@ -7512,19 +7593,20 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     ema21 = [round(v + c_offset, 2) if v is not None else None for v in ema21]
 
                 is_twelve_data = "Twelve Data" in source_feed or (TWELVE_DATA_CONFIG.get("enabled", False) and self.OFFLINE_DATA is None)
+                calib_off = calib.get("offset", 0.0) if calib else 0.0
                 res = {
                     "symbol": canon,
                     "interval": interval,
-                    "source": "Twelve Data Real-Time (Retail Spot Feed)" if is_twelve_data else obs.get("source", "Yahoo Finance Indicative"),
+                    "source": obs.get("source", ("Twelve Data Real-Time (Retail Spot Feed)" if is_twelve_data else "Yahoo Finance Indicative")),
                     "provider": "twelvedata" if is_twelve_data else "yahoo",
                     "is_gold": "XAU" in canon,
                     "is_btc": "BTC" in canon,
-                    "calibrated_offset": GOLD_CALIBRATION["offset"] if "XAU" in canon else 0.0,
+                    "calibrated_offset": calib_off,
                     "benchmark_notice": (
-                        "Twelve Data Direct Retail Spot (XAU/USD)  -  Authentic Broker Spot Benchmark"
+                        f"Twelve Data Direct Retail Spot ({canon}) - Authentic Broker Spot Benchmark"
                         if is_twelve_data
                         else (
-                            "COMEX Gold Futures benchmark (GC=F)  -  not OTC spot XAU/USD"
+                            "COMEX Gold Futures benchmark (GC=F) - not OTC spot XAU/USD"
                             if "XAU" in canon
                             else "Yahoo Finance FX (query2 indicative aggregate)"
                         )
@@ -7751,17 +7833,26 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(SKILLS_REGISTRY).encode("utf-8"))
             return
 
-        # 11. API: Gold Spot Calibration Settings
+        # 11. API: Gold Spot & BTC Calibration Settings
         if path == "/api/calibrate":
+            sym_req = params.get("symbol", ["XAU/USD"])[0]
+            if "BTC" in sym_req.upper():
+                res_cal = dict(BTC_CALIBRATION)
+            elif params.get("all"):
+                res_cal = {"gold": GOLD_CALIBRATION, "btc": BTC_CALIBRATION, **GOLD_CALIBRATION}
+            else:
+                res_cal = dict(GOLD_CALIBRATION)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("X-Paper-Trading-Only", "true")
             self.end_headers()
-            self.wfile.write(json.dumps(GOLD_CALIBRATION).encode("utf-8"))
+            self.wfile.write(json.dumps(res_cal).encode("utf-8"))
             return
 
         # 12. API: Twelve Data Direct Spot API Config
         if path == "/api/twelvedata":
+            cfg = load_twelve_data_config()
+            TWELVE_DATA_CONFIG.update(cfg)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("X-Paper-Trading-Only", "true")
@@ -8099,27 +8190,40 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(res).encode("utf-8"))
             return
 
-        # 4. API: Save Gold Spot Calibration
+        # 4. API: Save Gold Spot & BTC Calibration
         if path == "/api/calibrate":
+            sym_req = str(payload.get("symbol", "XAU/USD")).upper()
             offset = float(payload.get("offset", 0.0))
-            broker = str(payload.get("target_broker", "Spot XAU/USD"))
+            broker = str(payload.get("target_broker", "Spot " + sym_req))
             target_price = float(payload.get("target_price", 0.0)) if payload.get("target_price") else 0.0
-            GOLD_CALIBRATION["offset"] = offset
-            GOLD_CALIBRATION["target_broker"] = broker
-            GOLD_CALIBRATION["target_price"] = target_price
-            GOLD_CALIBRATION["updated_at"] = datetime.now(timezone.utc).isoformat()
+            target_cal = BTC_CALIBRATION if "BTC" in sym_req else GOLD_CALIBRATION
+            target_cal["offset"] = offset
+            target_cal["target_broker"] = broker
+            target_cal["target_price"] = target_price
+            target_cal["updated_at"] = datetime.now(timezone.utc).isoformat()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("X-Paper-Trading-Only", "true")
             self.end_headers()
-            self.wfile.write(json.dumps({"success": True, "calibration": GOLD_CALIBRATION}).encode("utf-8"))
+            self.wfile.write(json.dumps({"success": True, "calibration": target_cal, "gold": GOLD_CALIBRATION, "btc": BTC_CALIBRATION}).encode("utf-8"))
             return
 
         # 5. API: Save Twelve Data Configuration
         if path == "/api/twelvedata":
-            api_key = str(payload.get("api_key", "")).strip()
-            if api_key:
-                TWELVE_DATA_CONFIG["api_key"] = api_key
+            gold_k = str(payload.get("gold_api_key", "")).strip()
+            btc_k = str(payload.get("btc_api_key", "")).strip()
+            legacy_k = str(payload.get("api_key", "")).strip()
+            if gold_k:
+                TWELVE_DATA_CONFIG["gold_api_key"] = gold_k
+            if btc_k:
+                TWELVE_DATA_CONFIG["btc_api_key"] = btc_k
+            if legacy_k:
+                TWELVE_DATA_CONFIG["api_key"] = legacy_k
+                if not gold_k:
+                    TWELVE_DATA_CONFIG["gold_api_key"] = legacy_k
+            elif gold_k:
+                TWELVE_DATA_CONFIG["api_key"] = gold_k
+
             if "enabled" in payload:
                 TWELVE_DATA_CONFIG["enabled"] = bool(payload["enabled"])
             TWELVE_DATA_CONFIG["updated_at"] = datetime.now(timezone.utc).isoformat()

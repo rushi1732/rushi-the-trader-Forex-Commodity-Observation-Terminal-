@@ -93,19 +93,89 @@ def http_get(url: str, timeout: int = 5) -> str:
 TWELVE_DATA_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "twelvedata_config.json")
 
 
+def load_env_file() -> None:
+    """Load key-value pairs from .env in project root if present into os.environ."""
+    env_paths = [
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"),
+        os.path.join(os.path.dirname(__file__), ".env"),
+        os.path.abspath(".env"),
+    ]
+    for env_path in env_paths:
+        if os.path.exists(env_path):
+            try:
+                with open(env_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line or line.startswith("#") or "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        k = k.strip()
+                        v = v.strip().strip("'\"")
+                        if k and k not in os.environ:
+                            os.environ[k] = v
+                break
+            except Exception:
+                pass
+
+
 def load_twelve_data_config() -> Dict[str, Any]:
-    """Load Twelve Data API configuration from disk."""
+    """Load Twelve Data API configuration from disk or environment."""
+    load_env_file()
+    gold_k = os.environ.get("GOLD_API_KEY") or os.environ.get("TWELVEDATA_API_KEY_GOLD") or "73345dbfbdc94360af524b86732676d2"
+    btc_k = os.environ.get("BTC_API_KEY") or os.environ.get("TWELVEDATA_API_KEY_BTC") or "e9f0cd599a244d6993f735758958bc82"
+    base_cfg = {
+        "gold_api_key": gold_k,
+        "btc_api_key": btc_k,
+        "api_key": gold_k,
+        "enabled": True,
+        "provider": "twelvedata",
+    }
     if os.path.exists(TWELVE_DATA_CONFIG_PATH):
         try:
             with open(TWELVE_DATA_CONFIG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
+                saved = json.load(f)
+                base_cfg.update(saved)
+                if not base_cfg.get("gold_api_key"):
+                    base_cfg["gold_api_key"] = gold_k
+                if not base_cfg.get("btc_api_key"):
+                    base_cfg["btc_api_key"] = btc_k
+                if not base_cfg.get("api_key"):
+                    base_cfg["api_key"] = base_cfg["gold_api_key"]
+                return base_cfg
         except Exception:
             pass
-    return {"api_key": "73345dbfbdc94360af524b86732676d2", "enabled": True, "provider": "twelvedata"}
+    return base_cfg
+
+
+def get_api_key_for_symbol(symbol: str) -> str:
+    """
+    Return asset-specific Twelve Data API key:
+    GOLD_API_KEY for Gold (XAU/USD).
+    BTC_API_KEY for Bitcoin (BTC/USD).
+    Ensures Gold and BTC requests never mix or reuse the same key.
+    """
+    load_env_file()
+    canon = normalize_symbol(symbol)
+    cfg = load_twelve_data_config()
+    if "BTC" in canon:
+        return (
+            os.environ.get("BTC_API_KEY")
+            or os.environ.get("TWELVEDATA_API_KEY_BTC")
+            or cfg.get("btc_api_key")
+            or "e9f0cd599a244d6993f735758958bc82"
+        )
+    return (
+        os.environ.get("GOLD_API_KEY")
+        or os.environ.get("TWELVEDATA_API_KEY_GOLD")
+        or cfg.get("gold_api_key")
+        or cfg.get("api_key")
+        or "73345dbfbdc94360af524b86732676d2"
+    )
 
 
 _TD_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _TD_CHART_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_BINANCE_CHART_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
 
 def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) -> Optional[Dict[str, Any]]:
@@ -119,8 +189,7 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
         return dict(cached[1])
 
     if not api_key:
-        cfg = load_twelve_data_config()
-        api_key = cfg.get("api_key", "73345dbfbdc94360af524b86732676d2")
+        api_key = get_api_key_for_symbol(canon)
     if not api_key:
         return dict(cached[1]) if cached else None
 
@@ -210,15 +279,25 @@ def fetch_chart(
                 with open(cache_path, "r", encoding="utf-8") as fh:
                     return parse_yahoo_chart(json.load(fh), canon)
 
-    # 3b. Real-Time Twelve Data Feed (if enabled in twelvedata_config.json)
+    # 3b. Real-Time Binance Stream for BTC/USD (0-latency TradingView 1:1 sync)
+    if offline_data is None and offline_file is None and "BTC" in canon:
+        try:
+            bn_chart = fetch_binance_chart(symbol=canon, interval=interval)
+            if bn_chart and bn_chart.get("candles_count", 0) >= 30:
+                return bn_chart
+        except Exception:
+            pass
+
+    # 3c. Real-Time Twelve Data Feed (if enabled in twelvedata_config.json)
     if offline_data is None and offline_file is None:
         cfg = load_twelve_data_config()
-        if cfg.get("enabled") and cfg.get("api_key"):
+        if cfg.get("enabled"):
             try:
+                asset_key = get_api_key_for_symbol(canon)
                 td_chart = fetch_twelve_data_chart(
                     symbol=canon,
                     interval=interval,
-                    api_key=cfg["api_key"],
+                    api_key=asset_key,
                 )
                 if td_chart and td_chart.get("candles_count", 0) >= 30:
                     return td_chart
@@ -452,8 +531,7 @@ def fetch_twelve_data_chart(
         return dict(cached[1])
 
     if not api_key:
-        cfg = load_twelve_data_config()
-        api_key = cfg.get("api_key", "73345dbfbdc94360af524b86732676d2")
+        api_key = get_api_key_for_symbol(canon)
     if not api_key:
         if cached:
             return dict(cached[1])

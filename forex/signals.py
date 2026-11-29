@@ -491,8 +491,7 @@ def evaluate_confluence_signal(
     l_wick = min(c_last.get("open", 0), c_last.get("close", 0)) - c_last.get("low", 0)
 
     has_bullish_reversal = bool(
-        (latest_choch and latest_choch.get("direction") == "BULLISH" and choch_bars_ago <= 6 and (u_wick / c_rng) < 0.35) or
-        (recent_ssl and (l_wick / c_rng) >= 0.40 and c_last.get("close", 0) > c_last.get("open", 0))
+        latest_choch and latest_choch.get("direction") == "BULLISH" and choch_bars_ago <= 6 and (u_wick / c_rng) < 0.35
     )
 
     if htf_bearish and not has_bullish_reversal:
@@ -501,8 +500,7 @@ def evaluate_confluence_signal(
         bullish_factors.append("[HTF TREND VETO] BUY prohibited: 15m HTF Macro Trend is BEARISH (15m EMA-21 < EMA-50). Never buy into macro selloffs.")
 
     has_bearish_reversal = bool(
-        (latest_choch and latest_choch.get("direction") == "BEARISH" and choch_bars_ago <= 6 and (l_wick / c_rng) < 0.35) or
-        (recent_bsl and (u_wick / c_rng) >= 0.40 and c_last.get("close", 0) < c_last.get("open", 0))
+        latest_choch and latest_choch.get("direction") == "BEARISH" and choch_bars_ago <= 6 and (l_wick / c_rng) < 0.35
     )
 
     if htf_bullish and not has_bearish_reversal:
@@ -658,12 +656,12 @@ def evaluate_confluence_signal(
             veto_reason = f"Forbidden non-physical entry zone: {active_entry_zone}"
 
         # 2. HTF Macro Trend check
-        if signal_side == "BUY" and htf_bearish and not has_bullish_reversal:
+        if signal_side == "BUY" and (htf_bearish or trend == "BEARISH") and not has_bullish_reversal:
             is_vetoed = True
-            veto_reason = "Counter-trend BUY against 15m HTF Bearish trend without confirmed displacement CHoCH or sweep"
-        elif signal_side == "SELL" and htf_bullish and not has_bearish_reversal:
+            veto_reason = "Counter-trend BUY against Bearish trend without confirmed displacement CHoCH or sweep"
+        elif signal_side == "SELL" and (htf_bullish or trend == "BULLISH") and not has_bearish_reversal:
             is_vetoed = True
-            veto_reason = "Counter-trend SELL against 15m HTF Bullish trend without confirmed displacement CHoCH or sweep"
+            veto_reason = "Counter-trend SELL against Bullish trend without confirmed displacement CHoCH or sweep"
 
         # 3. Candlestick pressure check
         if signal_side == "BUY" and c_close < c_open and (c_open - c_close) >= (c_rng * 0.45) and (l_wick / c_rng) < 0.35:
