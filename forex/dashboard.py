@@ -7393,17 +7393,25 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         update_journal_positions(td_quote["mid"], canon)
 
             if not live:
-                live = load_cached_live_tick(canon) or {
+                live = load_cached_live_tick(canon)
+
+            if not live or live.get("mid") is None:
+                res_obj = {
                     "symbol": canon,
-                    "mid": 3684.50 if "XAU" in canon else 60500.0,
-                    "bid": 3684.30 if "XAU" in canon else 60495.0,
-                    "ask": 3684.70 if "XAU" in canon else 60505.0,
-                    "last": 3684.50 if "XAU" in canon else 60500.0,
-                    "spread_pips": 4.0 if "XAU" in canon else 10.0,
-                    "source": "Twelve Data Real-Time (Retail Spot Feed)",
-                    "event_time": int(now_t * 1000),
-                    "received_at": now_t,
+                    "mid": None,
+                    "bid": None,
+                    "ask": None,
+                    "last": None,
+                    "source": "Twelve Data Real-Time (Connecting...)",
+                    "data_freshness": "NO DATA / CONNECTING",
+                    "quote_age_seconds": None,
                 }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                self.end_headers()
+                self.wfile.write(json.dumps(res_obj).encode("utf-8"))
+                return
 
             res_obj = dict(live)
             if "source" not in res_obj or not res_obj["source"]:

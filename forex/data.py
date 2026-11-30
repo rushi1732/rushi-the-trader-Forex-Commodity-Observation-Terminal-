@@ -191,53 +191,65 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
     if cached and (now_t - cached[0] < 8.5):
         return dict(cached[1])
 
-    if not api_key:
-        api_key = get_api_key_for_symbol(canon)
-    if not api_key:
+    keys_to_try = [api_key] if api_key else []
+    if not keys_to_try:
+        prim_k = get_api_key_for_symbol(canon)
+        if prim_k:
+            keys_to_try.append(prim_k)
+        alt_k = get_api_key_for_symbol("BTC/USD" if "XAU" in canon else "XAU/USD")
+        if alt_k and alt_k not in keys_to_try:
+            keys_to_try.append(alt_k)
+
+    if not keys_to_try:
         return dict(cached[1]) if cached else None
 
-    try:
-        # Use low-overhead /price endpoint for lightning-fast sub-second latency
-        url = f"https://api.twelvedata.com/price?symbol={canon}&apikey={api_key}"
-        raw = http_get(url, timeout=timeout)
-        data = json.loads(raw)
-        if not isinstance(data, dict) or data.get("status") == "error" or data.get("code") == 429:
-            _TD_RATE_LIMITED_UNTIL[canon] = now_t + 15.0
-            return dict(cached[1]) if cached else None
+    for candidate_key in keys_to_try:
+        try:
+            # Use low-overhead /price endpoint for lightning-fast sub-second latency
+            url = f"https://api.twelvedata.com/price?symbol={canon}&apikey={candidate_key}"
+            raw = http_get(url, timeout=timeout)
+            data = json.loads(raw)
+            if not isinstance(data, dict) or data.get("status") == "error" or data.get("code") == 429:
+                continue
 
-        last_price = float(data.get("price") or data.get("close") or 0.0)
-        bid = float(data.get("bid") or last_price)
-        ask = float(data.get("ask") or last_price)
-        if bid <= 0 or ask <= 0:
-            bid = last_price
-            ask = last_price
-        mid = (bid + ask) / 2.0 if (bid > 0 and ask > 0) else last_price
+            last_price = float(data.get("price") or data.get("close") or 0.0)
+            if last_price <= 0.0:
+                continue
 
-        is_gold = "XAU" in canon
-        is_btc = "BTC" in canon
-        pip_unit = 0.10 if is_gold else (1.0 if is_btc else (0.01 if "JPY" in canon else 0.0001))
-        spread_pips = round(max(0.0, ask - bid) / pip_unit, 2)
+            bid = float(data.get("bid") or last_price)
+            ask = float(data.get("ask") or last_price)
+            if bid <= 0 or ask <= 0:
+                bid = last_price
+                ask = last_price
+            mid = (bid + ask) / 2.0 if (bid > 0 and ask > 0) else last_price
 
-        res = {
-            "symbol": canon,
-            "feed": "Twelve Data Real-Time (Retail Spot Feed)",
-            "bid": bid,
-            "ask": ask,
-            "mid": mid,
-            "last": last_price,
-            "spread_pips": spread_pips,
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-            "timestamp": int(time.time()),
-            "is_live_24_7": is_gold or is_btc,
-        }
-        _TD_QUOTE_CACHE[canon] = (now_t, res)
-        return res
-    except Exception:
-        # On 429 or network failure, activate temporary 15s cooldown and return cached quote
-        _TD_RATE_LIMITED_UNTIL[canon] = now_t + 15.0
-        if cached:
-            return dict(cached[1])
-        return None
+            is_gold = "XAU" in canon
+            is_btc = "BTC" in canon
+            pip_unit = 0.10 if is_gold else (1.0 if is_btc else (0.01 if "JPY" in canon else 0.0001))
+            spread_pips = round(max(0.0, ask - bid) / pip_unit, 2)
+
+            res = {
+                "symbol": canon,
+                "feed": "Twelve Data Real-Time (Retail Spot Feed)",
+                "bid": bid,
+                "ask": ask,
+                "mid": mid,
+                "last": last_price,
+                "spread_pips": spread_pips,
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "timestamp": int(time.time()),
+                "is_live_24_7": is_gold or is_btc,
+            }
+            _TD_QUOTE_CACHE[canon] = (now_t, res)
+            return res
+        except Exception:
+            continue
+
+    # If all candidate keys hit 429 or network failed, apply 15s cooldown
+    _TD_RATE_LIMITED_UNTIL[canon] = now_t + 15.0
+    if cached:
+        return dict(cached[1])
+    return None
 
 
 FALLBACK_CHART_CACHE_DIR = os.path.join(os.path.dirname(__file__), "state", "chart_cache")
@@ -570,9 +582,16 @@ def fetch_twelve_data_chart(
     if cached and (now_t - cached[0] < 180):
         return dict(cached[1])
 
-    if not api_key:
-        api_key = get_api_key_for_symbol(canon)
-    if not api_key:
+    keys_to_try = [api_key] if api_key else []
+    if not keys_to_try:
+        prim_k = get_api_key_for_symbol(canon)
+        if prim_k:
+            keys_to_try.append(prim_k)
+        alt_k = get_api_key_for_symbol("BTC/USD" if "XAU" in canon else "XAU/USD")
+        if alt_k and alt_k not in keys_to_try:
+            keys_to_try.append(alt_k)
+
+    if not keys_to_try:
         if cached:
             return dict(cached[1])
         raise ValueError("Twelve Data API key is required.")
@@ -591,22 +610,27 @@ def fetch_twelve_data_chart(
     elif interval in ("1d", "1day"):
         td_interval = "1day"
 
-    url = f"https://api.twelvedata.com/time_series?symbol={canon}&interval={td_interval}&outputsize=80&apikey={api_key}"
-    try:
-        raw_text = http_get(url)
-        data = json.loads(raw_text)
-        chart = parse_twelve_data_chart(data, canon, interval)
-        if chart.get("candles_count", 0) >= 30:
-            _TD_CHART_CACHE[cache_key] = (now_t, chart)
-            return chart
-    except Exception:
-        # On 429 or network error, return cached chart if available
-        if cached:
-            return dict(cached[1])
-        raise
+    last_err = None
+    for candidate_key in keys_to_try:
+        url = f"https://api.twelvedata.com/time_series?symbol={canon}&interval={td_interval}&outputsize=80&apikey={candidate_key}"
+        try:
+            raw_text = http_get(url)
+            data = json.loads(raw_text)
+            if data.get("status") == "error" or data.get("code") == 429:
+                continue
+            chart = parse_twelve_data_chart(data, canon, interval)
+            if chart.get("candles_count", 0) >= 15:
+                _TD_CHART_CACHE[cache_key] = (now_t, chart)
+                return chart
+        except Exception as e:
+            last_err = e
+            continue
+
     if cached:
         return dict(cached[1])
-    return parse_twelve_data_chart(data, canon, interval)
+    if last_err:
+        raise last_err
+    raise RuntimeError(f"Failed to fetch Twelve Data chart for {canon}")
 
 
 def aggregate_5m_to_15m(candles_5m: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
