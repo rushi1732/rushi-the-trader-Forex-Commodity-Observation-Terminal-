@@ -174,6 +174,7 @@ def get_api_key_for_symbol(symbol: str) -> str:
 
 _TD_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _TD_CHART_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_TD_RATE_LIMITED_UNTIL: Dict[str, float] = {}
 
 
 def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) -> Optional[Dict[str, Any]]:
@@ -181,9 +182,13 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
     canon = normalize_symbol(symbol)
     now_t = time.time()
     
-    # Check fresh in-memory quote cache (8.0s validity to strictly comply with Twelve Data 8 req/min plan limit)
+    # Check rate limit cooldown if recently hit 429
     cached = _TD_QUOTE_CACHE.get(canon)
-    if cached and (now_t - cached[0] < 8.0):
+    if now_t < _TD_RATE_LIMITED_UNTIL.get(canon, 0.0):
+        return dict(cached[1]) if cached else None
+
+    # Check fresh in-memory quote cache (8.5s validity strictly complies with Twelve Data 8 req/min plan limit)
+    if cached and (now_t - cached[0] < 8.5):
         return dict(cached[1])
 
     if not api_key:
@@ -192,12 +197,15 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
         return dict(cached[1]) if cached else None
 
     try:
-        url = f"https://api.twelvedata.com/quote?symbol={canon}&apikey={api_key}"
+        # Use low-overhead /price endpoint for lightning-fast sub-second latency
+        url = f"https://api.twelvedata.com/price?symbol={canon}&apikey={api_key}"
         raw = http_get(url, timeout=timeout)
         data = json.loads(raw)
-        if not isinstance(data, dict) or data.get("status") == "error":
+        if not isinstance(data, dict) or data.get("status") == "error" or data.get("code") == 429:
+            _TD_RATE_LIMITED_UNTIL[canon] = now_t + 15.0
             return dict(cached[1]) if cached else None
-        last_price = float(data.get("close") or data.get("price") or 0.0)
+
+        last_price = float(data.get("price") or data.get("close") or 0.0)
         bid = float(data.get("bid") or last_price)
         ask = float(data.get("ask") or last_price)
         if bid <= 0 or ask <= 0:
@@ -225,7 +233,8 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
         _TD_QUOTE_CACHE[canon] = (now_t, res)
         return res
     except Exception:
-        # On 429 or network failure, return cached quote if available
+        # On 429 or network failure, activate temporary 15s cooldown and return cached quote
+        _TD_RATE_LIMITED_UNTIL[canon] = now_t + 15.0
         if cached:
             return dict(cached[1])
         return None
@@ -558,7 +567,7 @@ def fetch_twelve_data_chart(
     cache_key = f"{canon}_{interval}"
     now_t = time.time()
     cached = _TD_CHART_CACHE.get(cache_key)
-    if cached and (now_t - cached[0] < 90):
+    if cached and (now_t - cached[0] < 180):
         return dict(cached[1])
 
     if not api_key:

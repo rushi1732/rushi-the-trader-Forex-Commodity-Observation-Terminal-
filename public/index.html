@@ -2537,7 +2537,13 @@
 
         function scheduleTwelveDataWsReconnect() {
             if (tdWsReconnectTimer) return;
-            const delay = Math.min(10000, 1000 * Math.pow(1.5, tdWsReconnectAttempts));
+            if (tdWsReconnectAttempts >= 2) {
+                // Twelve Data Basic plan terminates WebSocket streams after handshake preview.
+                // Gracefully pause WebSocket reconnects and rely seamlessly on low-latency REST ticker.
+                console.log('[Twelve Data] Basic plan uses high-speed HTTP price ticker; WebSocket streaming paused.');
+                return;
+            }
+            const delay = Math.min(10000, 2000 * Math.pow(1.5, tdWsReconnectAttempts));
             tdWsReconnectAttempts++;
             tdWsReconnectTimer = setTimeout(() => {
                 tdWsReconnectTimer = null;
@@ -2619,6 +2625,7 @@
                     setTimeout(() => { if (priceMid) priceMid.style.color = 'var(--text-primary)'; }, 250);
                 }
                 lastRenderedPrice = newPrice;
+                lastLiveTickTime = Date.now();
             }
 
             if (priceBid && bid !== undefined) priceBid.textContent = Number(bid).toFixed(decimals);
@@ -2760,10 +2767,10 @@
                 const elapsedSec = Math.floor((Date.now() - lastLiveTickTime) / 1000);
                 const el = document.getElementById('freshnessDisplay');
                 if (el) {
-                    if (elapsedSec <= 1) {
-                        el.innerHTML = '<span style="color:var(--accent-green); font-weight:700;">● LIVE (0s ago)</span>';
-                    } else {
+                    if (elapsedSec <= 15) {
                         el.innerHTML = `<span style="color:var(--accent-green); font-weight:700;">● LIVE (${elapsedSec}s ago)</span>`;
+                    } else {
+                        el.innerHTML = `<span style="color:var(--accent-amber); font-weight:700;">● CACHED (${elapsedSec}s ago)</span>`;
                     }
                 }
             }
@@ -2867,10 +2874,10 @@
                 }
             }
 
-            // Decouple stale polling: if live WebSocket is streaming for this symbol, preserve live tick data
+            // Decouple stale polling: only if live WebSocket is actively open and streaming for this symbol
             const normSym = normalizeSym(sym);
             const activeTick = tdLiveTicks[normSym] || (tdLiveTick && normalizeSym(tdLiveTick.symbol) === normSym ? tdLiveTick : null);
-            const isLiveStreaming = activeTick && (Date.now() - (activeTick.received_at || 0) < 30000);
+            const isLiveStreaming = Boolean(tdWs && tdWs.readyState === WebSocket.OPEN && activeTick && (Date.now() - (activeTick.received_at || 0) < 5000));
             if (isLiveStreaming && activeTick) {
                 data.indicative_mid = activeTick.mid;
                 data.indicative_bid = activeTick.bid;
@@ -2905,8 +2912,9 @@
             const decimals = (isGold || isBtc) ? 2 : (isJpy ? 2 : 4);
 
             const mid = data.indicative_mid || data.latest_price;
-            // Prevent polling from overwriting live Twelve Data WebSocket streaming price
-            if (!isLiveStreaming) {
+            // Prevent slower observation polling from overwriting fast live ticker price
+            const hasRecentFastTick = (lastLiveTickTime > 0) && (Date.now() - lastLiveTickTime < 15000);
+            if (!isLiveStreaming && !hasRecentFastTick) {
                 if (mid !== undefined && mid !== null) {
                     if (priceMid) priceMid.textContent = Number(mid).toFixed(decimals);
                 } else {
@@ -6418,16 +6426,16 @@
             fetchFastPrice();
             setInterval(fetchFastPrice, 4000);
 
-            // Polling interval 6 seconds for signals and market health
+            // Polling interval 8 seconds for signals and market health
             setInterval(() => {
                 fetchHealth();
                 fetchObservation();
-            }, 6000);
+            }, 8000);
 
-            // Chart refresh every 12 seconds
+            // Chart refresh every 20 seconds
             setInterval(() => {
                 fetchChart();
-            }, 12000);
+            }, 20000);
         });
     </script>
 </body>

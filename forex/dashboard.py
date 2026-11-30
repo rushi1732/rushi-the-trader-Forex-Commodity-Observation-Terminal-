@@ -76,9 +76,23 @@ if not TWELVE_DATA_CONFIG.get("api_key"):
 
 # In-memory live WebSocket tick cache for real-time streams (Twelve Data Real-Time)
 TICK_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live_ticks_cache.json")
+
+
+def _get_writable_tick_cache_file() -> str:
+    """Return a writable file path for live ticks cache, falling back to tempdir on Vercel/serverless."""
+    if os.environ.get("VERCEL") or not os.access(os.path.dirname(os.path.abspath(__file__)), os.W_OK):
+        import tempfile
+        return os.path.join(tempfile.gettempdir(), "live_ticks_cache.json")
+    return TICK_CACHE_FILE
+
+
 LIVE_TICKS: Dict[str, Dict[str, Any]] = {}
 try:
-    if os.path.exists(TICK_CACHE_FILE):
+    target_f = _get_writable_tick_cache_file()
+    if os.path.exists(target_f):
+        with open(target_f, "r", encoding="utf-8") as _fh:
+            LIVE_TICKS.update(json.load(_fh))
+    elif os.path.exists(TICK_CACHE_FILE):
         with open(TICK_CACHE_FILE, "r", encoding="utf-8") as _fh:
             LIVE_TICKS.update(json.load(_fh))
 except Exception:
@@ -91,11 +105,18 @@ def save_cached_live_tick(sym: str, tick: Dict[str, Any]) -> None:
     try:
         canon = normalize_symbol(sym)
         data = {}
-        if os.path.exists(TICK_CACHE_FILE):
-            with open(TICK_CACHE_FILE, "r", encoding="utf-8") as _fh:
+        target_f = _get_writable_tick_cache_file()
+        if os.path.exists(target_f):
+            with open(target_f, "r", encoding="utf-8") as _fh:
                 data = json.load(_fh)
+        elif os.path.exists(TICK_CACHE_FILE):
+            try:
+                with open(TICK_CACHE_FILE, "r", encoding="utf-8") as _fh:
+                    data = json.load(_fh)
+            except Exception:
+                pass
         data[canon] = tick
-        with open(TICK_CACHE_FILE, "w", encoding="utf-8") as _fh:
+        with open(target_f, "w", encoding="utf-8") as _fh:
             json.dump(data, _fh)
     except Exception:
         pass
@@ -104,6 +125,12 @@ def save_cached_live_tick(sym: str, tick: Dict[str, Any]) -> None:
 def load_cached_live_tick(sym: str) -> Optional[Dict[str, Any]]:
     try:
         canon = normalize_symbol(sym)
+        target_f = _get_writable_tick_cache_file()
+        if os.path.exists(target_f):
+            with open(target_f, "r", encoding="utf-8") as _fh:
+                data = json.load(_fh)
+            if canon in data:
+                return data[canon]
         if os.path.exists(TICK_CACHE_FILE):
             with open(TICK_CACHE_FILE, "r", encoding="utf-8") as _fh:
                 data = json.load(_fh)
@@ -3174,7 +3201,13 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
         function scheduleTwelveDataWsReconnect() {
             if (tdWsReconnectTimer) return;
-            const delay = Math.min(10000, 1000 * Math.pow(1.5, tdWsReconnectAttempts));
+            if (tdWsReconnectAttempts >= 2) {
+                // Twelve Data Basic plan terminates WebSocket streams after handshake preview.
+                // Gracefully pause WebSocket reconnects and rely seamlessly on low-latency REST ticker.
+                console.log('[Twelve Data] Basic plan uses high-speed HTTP price ticker; WebSocket streaming paused.');
+                return;
+            }
+            const delay = Math.min(10000, 2000 * Math.pow(1.5, tdWsReconnectAttempts));
             tdWsReconnectAttempts++;
             tdWsReconnectTimer = setTimeout(() => {
                 tdWsReconnectTimer = null;
@@ -3256,6 +3289,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     setTimeout(() => { if (priceMid) priceMid.style.color = 'var(--text-primary)'; }, 250);
                 }
                 lastRenderedPrice = newPrice;
+                lastLiveTickTime = Date.now();
             }
 
             if (priceBid && bid !== undefined) priceBid.textContent = Number(bid).toFixed(decimals);
@@ -3397,10 +3431,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 const elapsedSec = Math.floor((Date.now() - lastLiveTickTime) / 1000);
                 const el = document.getElementById('freshnessDisplay');
                 if (el) {
-                    if (elapsedSec <= 1) {
-                        el.innerHTML = '<span style="color:var(--accent-green); font-weight:700;">● LIVE (0s ago)</span>';
-                    } else {
+                    if (elapsedSec <= 15) {
                         el.innerHTML = `<span style="color:var(--accent-green); font-weight:700;">● LIVE (${elapsedSec}s ago)</span>`;
+                    } else {
+                        el.innerHTML = `<span style="color:var(--accent-amber); font-weight:700;">● CACHED (${elapsedSec}s ago)</span>`;
                     }
                 }
             }
@@ -3504,10 +3538,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 }
             }
 
-            // Decouple stale polling: if live WebSocket is streaming for this symbol, preserve live tick data
+            // Decouple stale polling: only if live WebSocket is actively open and streaming for this symbol
             const normSym = normalizeSym(sym);
             const activeTick = tdLiveTicks[normSym] || (tdLiveTick && normalizeSym(tdLiveTick.symbol) === normSym ? tdLiveTick : null);
-            const isLiveStreaming = activeTick && (Date.now() - (activeTick.received_at || 0) < 30000);
+            const isLiveStreaming = Boolean(tdWs && tdWs.readyState === WebSocket.OPEN && activeTick && (Date.now() - (activeTick.received_at || 0) < 5000));
             if (isLiveStreaming && activeTick) {
                 data.indicative_mid = activeTick.mid;
                 data.indicative_bid = activeTick.bid;
@@ -3542,8 +3576,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const decimals = (isGold || isBtc) ? 2 : (isJpy ? 2 : 4);
 
             const mid = data.indicative_mid || data.latest_price;
-            // Prevent polling from overwriting live Twelve Data WebSocket streaming price
-            if (!isLiveStreaming) {
+            // Prevent slower observation polling from overwriting fast live ticker price
+            const hasRecentFastTick = (lastLiveTickTime > 0) && (Date.now() - lastLiveTickTime < 15000);
+            if (!isLiveStreaming && !hasRecentFastTick) {
                 if (mid !== undefined && mid !== null) {
                     if (priceMid) priceMid.textContent = Number(mid).toFixed(decimals);
                 } else {
@@ -6536,7 +6571,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 tdWs = null;
             }
             initTwelveDataWebSocket();
-            fetchFastPrice();
             fetchChart();
             fetchObservation();
         }
@@ -7056,16 +7090,16 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             fetchFastPrice();
             setInterval(fetchFastPrice, 4000);
 
-            // Polling interval 6 seconds for signals and market health
+            // Polling interval 8 seconds for signals and market health
             setInterval(() => {
                 fetchHealth();
                 fetchObservation();
-            }, 6000);
+            }, 8000);
 
-            // Chart refresh every 12 seconds
+            // Chart refresh every 20 seconds
             setInterval(() => {
                 fetchChart();
-            }, 12000);
+            }, 20000);
         });
     </script>
 </body>
@@ -7330,7 +7364,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             canon = normalize_symbol(sym)
             live = LIVE_TICKS.get(canon) if self.OFFLINE_DATA is None else None
             now_t = time.time()
-            if not live or (now_t - live.get("received_at", 0) >= 8.0):
+            if not live or (now_t - live.get("received_at", 0) >= 8.5):
                 if self.OFFLINE_DATA is None:
                     td_quote = fetch_twelve_data_quote(canon)
                     if td_quote:
@@ -7343,7 +7377,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                             "spread_pips": td_quote.get("spread_pips", 0.0),
                             "source": td_quote.get("feed", "Twelve Data Real-Time Spot Feed"),
                             "event_time": int(now_t * 1000),
-                            "received_at": td_quote.get("timestamp", now_t),
+                            "received_at": now_t,
                         }
                         LIVE_TICKS[canon] = live
                         save_cached_live_tick(canon, live)
@@ -7403,7 +7437,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         live = load_cached_live_tick(canon)
                     if live and normalize_symbol(live.get("symbol", "")) != canon:
                         live = None
-                    if not live or (time.time() - live.get("received_at", 0) >= 8.0):
+                    # Reuse live tick from /api/price ticker; only refresh if stale beyond 30s
+                    if not live or (time.time() - live.get("received_at", 0) >= 30.0):
                         td_quote = fetch_twelve_data_quote(canon)
                         if td_quote:
                             live = {
