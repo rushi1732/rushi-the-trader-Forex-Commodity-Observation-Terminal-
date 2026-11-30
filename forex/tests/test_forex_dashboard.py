@@ -596,7 +596,7 @@ class TestForexDashboard(unittest.TestCase):
         self.assertIn("chkSessionStatus", html)
         self.assertIn("chkTrendStatus", html)
         self.assertIn("chkBreakoutStatus", html)
-        self.assertIn("chkRiskStatus", html)
+        self.assertIn("chkDivStatus", html)
         self.assertIn("matrixLevelHigh", html)
         self.assertIn("matrixLevelLow", html)
         self.assertIn("matrixStrategiesPanel", html)
@@ -767,7 +767,7 @@ class TestForexDashboard(unittest.TestCase):
         self.assertIn("selectScannerPair", html)
         self.assertIn("toggleSMC", html)
         self.assertIn("toggleFVG", html)
-        self.assertIn("toggleFib", html)
+        self.assertIn("toggleEMA", html)
         self.assertIn("toggleLiq", html)
 
 

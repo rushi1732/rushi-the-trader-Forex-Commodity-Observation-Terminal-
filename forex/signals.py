@@ -317,10 +317,9 @@ def evaluate_confluence_signal(
             bearish_score += 15
             bearish_factors.append(f"Price filling Bearish FVG ({inside_fvg['bottom']} - {inside_fvg['top']})")
 
-    # Factor D: Fibonacci OTE & Dealing Range (Premium vs Discount)
+    # Factor D: Dealing Range (Premium vs Discount)
     zone = fib_data.get("zone", "EQUILIBRIUM")
     in_ote = fib_data.get("in_ote_zone", False)
-    sweet_spot = fib_data.get("ote_sweet_spot")
 
     if zone == "DISCOUNT":
         if not htf_bearish and (not is_bearish_momentum or (latest_choch and latest_choch.get("direction") == "BULLISH")):
@@ -331,15 +330,7 @@ def evaluate_confluence_signal(
             bearish_score += 10
             bearish_factors.append(f"Price in Premium Zone (> Equilibrium {fib_data.get('equilibrium')}) - Favorable for Shorts")
 
-    if in_ote:
-        if zone == "DISCOUNT" and not htf_bearish and not is_bearish_momentum:
-            bullish_score += 15
-            bullish_factors.append(f"In ICT Optimal Trade Entry (OTE) 61.8% - 78.6% Golden Pocket (Sweet spot: {sweet_spot})")
-        elif zone == "PREMIUM" and not htf_bullish and not is_bullish_momentum:
-            bearish_score += 15
-            bearish_factors.append(f"In ICT Optimal Trade Entry (OTE) 61.8% - 78.6% Golden Pocket (Sweet spot: {sweet_spot})")
-
-    # Factor E: Liquidity Sweeps & Stop-Loss Hunt (Turtle Soup)
+    # Factor E: Liquidity Sweeps
     sweeps = liq_data.get("sweeps", {})
     if sweeps.get("has_bullish_sweep"):
         latest_sw = sweeps.get("latest_sweep", {})
@@ -348,8 +339,8 @@ def evaluate_confluence_signal(
         # In a real institutional SSL sweep, price must wick below and close firmly back ABOVE the level
         if sw_idx >= len(candles) - 3 and c_last["close"] > latest_sw.get("level_price", 0):
             bullish_score += 25
-            desc = latest_sw.get("description", "Sell-Side Liquidity Swept (Stop Hunt)")
-            bullish_factors.append(f"[LIQUIDITY HUNT] {desc}")
+            desc = latest_sw.get("description", "Sell-Side Liquidity Swept").replace(" (Stop Hunt)", "")
+            bullish_factors.append(f"[LIQUIDITY SWEEP] {desc}")
 
     if sweeps.get("has_bearish_sweep"):
         latest_sw = sweeps.get("latest_sweep", {})
@@ -358,8 +349,8 @@ def evaluate_confluence_signal(
         # In a real institutional BSL sweep, price must wick above and close firmly back BELOW the level
         if sw_idx >= len(candles) - 3 and c_last["close"] < latest_sw.get("level_price", 0):
             bearish_score += 25
-            desc = latest_sw.get("description", "Buy-Side Liquidity Swept (Stop Hunt)")
-            bearish_factors.append(f"[LIQUIDITY HUNT] {desc}")
+            desc = latest_sw.get("description", "Buy-Side Liquidity Swept").replace(" (Stop Hunt)", "")
+            bearish_factors.append(f"[LIQUIDITY SWEEP] {desc}")
 
     # Factor F: ICT Session & Killzones
     kz_data = ict_data.get("killzones", {})
@@ -434,26 +425,9 @@ def evaluate_confluence_signal(
         elif inside_fvg.get("type") == "BEARISH_FVG":
             bearish_entry_zones.append(f"Bearish FVG Zone ({inside_fvg['bottom']} - {inside_fvg['top']})")
 
-    # C. Fibonacci Optimal Trade Entry (OTE 61.8% - 78.6% Golden Pocket)
-    if in_ote:
-        ote_top = fib_data.get("ote_zone", {}).get("top", 0)
-        ote_bot = fib_data.get("ote_zone", {}).get("bottom", 0)
-        ote_range_str = f"({min(ote_top, ote_bot):.{decimals}f} - {max(ote_top, ote_bot):.{decimals}f})"
-        if zone == "DISCOUNT":
-            bullish_entry_zones.append(f"Fibonacci Discount OTE Zone {ote_range_str}")
-        elif zone == "PREMIUM":
-            bearish_entry_zones.append(f"Fibonacci Premium OTE Zone {ote_range_str}")
-
-    # D. Liquidity Sweep & Stop-Loss Hunt (Turtle Soup Reversal Zone on latest/recent candle)
     recent_sweeps = liq_data.get("sweeps", {}).get("recent_sweeps", [])
-    sweep_entry_buffer = max(120.0, current_price * 0.0018) if "BTC" in canon else max(pip_size * 12, from_pips(canon, 15.0))
     recent_ssl = [s for s in recent_sweeps if s.get("sentiment") == "BULLISH" and s.get("candle_index", 0) >= len(candles) - 3]
-    if recent_ssl and abs(current_price - recent_ssl[-1]["level_price"]) <= sweep_entry_buffer:
-        bullish_entry_zones.append(f"Turtle Soup SSL Sweep Zone at {recent_ssl[-1]['level_price']:.{decimals}f}")
-
     recent_bsl = [s for s in recent_sweeps if s.get("sentiment") == "BEARISH" and s.get("candle_index", 0) >= len(candles) - 3]
-    if recent_bsl and abs(current_price - recent_bsl[-1]["level_price"]) <= sweep_entry_buffer:
-        bearish_entry_zones.append(f"Turtle Soup BSL Sweep Zone at {recent_bsl[-1]['level_price']:.{decimals}f}")
 
     # E. Market Structure Breakout Retest (BOS / CHoCH) & Trend Continuation Zone
     # Price MUST be actively retesting the broken structure level within institutional proximity buffer
@@ -636,7 +610,7 @@ def evaluate_confluence_signal(
         else:
             base_factors = bullish_factors if bullish_score >= bearish_score else bearish_factors
         if bullish_score >= 50 or bearish_score >= 50:
-            active_factors = ["[OUTSIDE ENTRY ZONE] Price is outside valid entry zones (OB/FVG/OTE/Sweep). Waiting for entry zone."] + base_factors
+            active_factors = ["[OUTSIDE ENTRY ZONE] Price is outside valid entry zones (OB/FVG/Structure Retest). Waiting for entry zone."] + base_factors
         else:
             active_factors = base_factors
 

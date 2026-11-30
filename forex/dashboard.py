@@ -2397,7 +2397,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                                 Institutional Strategy Decision Matrix (संस्थात्मक स्ट्रॅटेजी आणि ट्रेड विश्लेषण)
                             </span>
-                            <span id="matrixStrategyBadge" class="badge badge-purple">SMC + ICT + Fibonacci + Liquidity Hunt</span>
+                            <span id="matrixStrategyBadge" class="badge badge-purple">SMC + ICT + ORDER FLOW</span>
                             <span id="matrixConfluenceBadge" class="badge badge-amber">Confluence: 0% [Grade C]</span>
                             <span class="badge badge-blue" style="font-size:10px;">Paper Observation Only</span>
                         </div>
@@ -2478,54 +2478,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             </div>
                         </div>
 
-                        <!-- Pillar 4: Fibonacci & OTE (0.618 - 0.707) -->
-                        <div class="check-card">
-                            <div class="check-card-header">
-                                <span class="check-card-title">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"/></svg>
-                                    4. Fibonacci OTE (0.618-0.707)
-                                </span>
-                                <span id="chkFibStatus" class="badge badge-gold">EQUILIBRIUM</span>
-                            </div>
-                            <div id="chkFibDetail" class="check-card-detail">
-                                Discount (<50%) for Buys / Premium (>50%) for Sells
-                            </div>
-                        </div>
-
-                        <!-- Pillar 5: Liquidity & Stop-Loss Hunt -->
-                        <div class="check-card">
-                            <div class="check-card-header">
-                                <span class="check-card-title">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m4.93 19.07 4.24-4.24"/></svg>
-                                    5. Stop-Loss Hunt (Turtle Soup)
-                                </span>
-                                <span id="chkLiqStatus" class="badge badge-cyan">POOLS MAPPED</span>
-                            </div>
-                            <div id="chkLiqDetail" class="check-card-detail">
-                                BSL / SSL sweep detection & stop runs
-                            </div>
-                        </div>
-
-                        <!-- Pillar 6: Multi-Target R:R Capital Protection -->
-                        <div class="check-card">
-                            <div class="check-card-header">
-                                <span class="check-card-title">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                                    6. Multi-Target R:R Plan
-                                </span>
-                                <span id="chkRiskStatus" class="badge badge-green">1:2 & 1:3.5+</span>
-                            </div>
-                            <div id="chkRiskDetail" class="check-card-detail">
-                                Invalidation SL beyond sweep/OB | Max $50 risk cap
-                            </div>
-                        </div>
-
-                        <!-- Pillar 7: RSI Hidden Divergence (Trend Continuation) -->
+                        <!-- Pillar 4: RSI Hidden Divergence (Trend Continuation) -->
                         <div class="check-card">
                             <div class="check-card-header">
                                 <span class="check-card-title">
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-                                    7. RSI Hidden Divergence
+                                    4. RSI Hidden Divergence
                                 </span>
                                 <span id="chkDivStatus" class="badge badge-purple">MONITORING</span>
                             </div>
@@ -2548,16 +2506,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             <span id="matrixLevelHigh" style="display:none;">--</span>
                         </div>
                         <div class="level-metric">
-                            <span class="level-metric-label">Fibonacci 70.7% OTE Sweet Spot</span>
-                            <span id="matrixLevelOte" class="level-metric-val" style="color:var(--accent-gold); font-size:12px;">--</span>
-                        </div>
-                        <div class="level-metric">
                             <span class="level-metric-label">Liquidity Targets (BSL / SSL)</span>
                             <span id="matrixLevelLiq" class="level-metric-val" style="color:var(--accent-blue); font-size:12px;">--</span>
-                        </div>
-                        <div class="level-metric">
-                            <span class="level-metric-label">Simulated Multi-Target R:R</span>
-                            <span id="matrixLevelRR" class="level-metric-val" style="color:var(--accent-amber); font-size:12px;">TP1: 2.0R | TP2: 3.5R</span>
                         </div>
                     </div>
 
@@ -2565,7 +2515,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     <details style="margin-top:14px; font-size:12px; color:var(--text-secondary); border-top:1px solid var(--border-subtle); padding-top:10px;">
                         <summary style="cursor:pointer; font-weight:600; color:var(--accent-blue); display:flex; align-items:center; gap:6px;">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                            संस्थात्मक ट्रेडिंग संकल्पना कशा काम करतात? (Detailed SMC, ICT, Fib & Liquidity Rules)
+                            संस्थात्मक ट्रेडिंग संकल्पना कशा काम करतात? (Detailed SMC & ICT Rules)
                         </summary>
                         <div style="margin-top:10px; display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px; line-height:1.6;">
                             <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
@@ -2577,15 +2527,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                 <p style="font-size:11px; margin-top:4px;">Asian सेशनमध्ये लिक्विडिटी तयार होते. London Open (02:00-05:00 ET) मध्ये <strong>Judas Swing</strong> होतो जो दिशा दाखवतो. New York Open (07:00-10:00 ET) आणि <strong>Silver Bullet</strong> काळात अचूक ब्रेकआऊट होतात.</p>
                             </div>
                             <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
-                                <strong style="color:var(--text-primary);">३. फिबोनॅची ओटे (ICT OTE 61.8% - 70.7%):</strong>
-                                <p style="font-size:11px; margin-top:4px;">इंपल्स मुव्हनंतर किंमत 50% च्या खाली <strong>Discount Zone</strong> मध्ये आल्यावरच BUY, आणि 50% च्या वर <strong>Premium Zone</strong> मध्ये आल्यावरच SELL केले जाते. <strong>70.7% OTE Sweet Spot</strong> हा सर्वात अचूक एन्ट्री पॉईंट असतो.</p>
-                            </div>
-                            <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
-                                <strong style="color:var(--text-primary);">४. लिक्विडिटी आणि स्टॉपलॉस हंट (Turtle Soup):</strong>
-                                <p style="font-size:11px; margin-top:4px;">ऑपरेटर रीटेल ट्रेडर्सचे स्टॉपलॉस उडवण्यासाठी Equal Highs (BSL) किंवा Equal Lows (SSL) च्या पलीकडे फक्त सुई (Wick) नेतात आणि लगेच उलटी कँडल क्लोज करतात. हा फेक ब्रेकआउट (Stop Hunt) ओळखून रिव्हर्सल ट्रेड केला जातो.</p>
-                            </div>
-                            <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
-                                <strong style="color:var(--text-primary);">५. आरएसआय हिडन डायव्हर्जन्स (Trend Continuation):</strong>
+                                <strong style="color:var(--text-primary);">३. आरएसआय हिडन डायव्हर्जन्स (Trend Continuation):</strong>
                                 <p style="font-size:11px; margin-top:4px;">अपट्रेंडमध्ये किंमत <strong>Higher Low (HL)</strong> बनवते पण RSI <strong>Lower Low (LL)</strong> बनवतो, तेव्हा तो <strong>Hidden Bullish Divergence</strong> असतो (ट्रेंड चालू राहण्याचा मजबूत संकेत). डाऊनट्रेंडमध्ये किंमत <strong>Lower High (LH)</strong> आणि RSI <strong>Higher High (HH)</strong> बनवतो तेव्हा <strong>Hidden Bearish Divergence</strong> होतो.</p>
                             </div>
                         </div>
@@ -2620,10 +2562,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             <label class="legend-toggle" title="Toggle Fair Value Gaps (FVG)">
                                 <input type="checkbox" id="toggleFVG" checked onchange="renderCanvasChart()">
                                 <span class="legend-color" style="background:rgba(168,85,247,0.5);"></span> FVG Imbalances
-                            </label>
-                            <label class="legend-toggle" title="Toggle Fibonacci Retracements & ICT OTE">
-                                <input type="checkbox" id="toggleFib" checked onchange="renderCanvasChart()">
-                                <span class="legend-color" style="background:#eab308;"></span> Fib / OTE (61.8%-70.7%)
                             </label>
                             <label class="legend-toggle" title="Toggle Buy-Side & Sell-Side Liquidity Sweeps">
                                 <input type="checkbox" id="toggleLiq" checked onchange="renderCanvasChart()">
@@ -2661,7 +2599,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h20"/><path d="M20 12v8H4v-8"/><path d="m4 4 8 8 8-8"/></svg>
                                 Multi-Pair Institutional Market Scanner (सर्व जोड्यांचे लाईव्ह विश्लेषण व स्वयंचलित सिग्नल्स)
                             </span>
-                            <span class="badge badge-purple">SMC + ICT + Fib + Stop Hunt</span>
+                            <span class="badge badge-purple">SMC + ICT + Order Flow</span>
                             <span id="scannerCountBadge" class="badge badge-green">8 Pairs Monitored</span>
                         </div>
                         <div style="display:flex; align-items:center; gap:10px;">
@@ -2680,8 +2618,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                     <th>Symbol</th>
                                     <th>Price</th>
                                     <th>SMC Structure</th>
-                                    <th>Liquidity / Stop Hunt</th>
-                                    <th>Fibonacci / Zone</th>
+                                    <th>Liquidity (BSL / SSL)</th>
+                                    <th>Market Zone</th>
                                     <th>Active Killzone</th>
                                     <th>Confluence Score</th>
                                     <th>Auto Signal</th>
@@ -4107,48 +4045,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                 ? `सक्रिय किलझोन (<strong>${kzName}</strong>) मध्ये ऑपरेटर्सनी वरच्या दिशेने फेक मुव्ह (Judas Swing) करून बायर्सना ट्रॅप केले आणि आता न्यू यॉर्क/लंडन सेशनच्या मुख्य दिशेने डाऊनवर्ड मुव्ह वेगाने सुरू झाली आहे.`
                                 : `सध्या संस्थात्मक मोमेंटम विंडो स्कॅन केली जात आहे. लंडन (02:00-05:00 ET) किंवा न्यू यॉर्क (07:00-10:00 ET / 10:00-11:00 AM Silver Bullet) मध्ये व्हॉल्यूम वाढल्यावर ट्रेड ट्रिगर होईल.`)
                     },
-                    // Strategy 4: Fibonacci OTE (0.618 - 0.707)
+                    // Strategy 4: RSI Hidden Divergence
                     {
                         num: '४',
-                        title: 'Fibonacci Retracement & ICT OTE',
-                        statusClass: action === 'BUY' ? 'status-buy' : (action === 'SELL' ? 'status-sell' : 'status-wait'),
-                        badgeHtml: action === 'BUY' ? '<span class="badge badge-green">DISCOUNT OTE (70.7%)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">PREMIUM OTE (70.7%)</span>' : `<span class="badge badge-amber">${fib.zone || 'EQUILIBRIUM'}</span>`),
-                        metric: `Zone: ${(fib.zone) || 'EQUILIBRIUM'} | Eq 50%: ${fibEq} | OTE: ${fibOte}`,
-                        expl: action === 'BUY'
-                            ? `किंमत 50% इक्विलिब्रियमच्या खाली <strong>डिस्काउंट झोन</strong> मध्ये स्वस्त भावात आली आहे. ICT Optimal Trade Entry (<strong>61.8% - 70.7% OTE</strong>) लेव्हलवर अचूक रिट्रेसमेंट झाल्याने रिस्क अतिशय कमी आणि रिवॉर्ड सर्वाधिक आहे.`
-                            : (action === 'SELL'
-                                ? `किंमत 50% इक्विलिब्रियमच्या वर <strong>प्रीमियम झोन</strong> मध्ये महाग भावात पोहोचली आहे. 61.8% - 70.7% फिबोनॅची ओटे झोनमधून संस्थांनी विक्री सुरू केल्यामुळे हा सेलसाठी सर्वोत्तम झोन आहे.`
-                                : `किंमत 50% इक्विलिब्रियम जवळ ट्रेड करत आहे. बायसाठी डिस्काउंट (<50%) किंवा सेलसाठी प्रीमियम (>50%) झोनमध्ये किंमत जाण्याची वाट पाहत आहोत.`)
-                    },
-                    // Strategy 5: Liquidity Sweeps & Stop-Loss Hunt
-                    {
-                        num: '५',
-                        title: 'Liquidity Sweeps & Turtle Soup',
-                        statusClass: action === 'BUY' ? 'status-buy' : (action === 'SELL' ? 'status-sell' : 'status-wait'),
-                        badgeHtml: action === 'BUY' ? '<span class="badge badge-green">SSL SWEPT (TURTLE SOUP)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">BSL SWEPT (TURTLE SOUP)</span>' : '<span class="badge badge-cyan">POOLS MAPPED</span>'),
-                        metric: action === 'BUY' ? `SSL Swept: ${sslTargetStr} | Wick Raid Confirmed` : (action === 'SELL' ? `BSL Swept: ${bslTargetStr} | Wick Raid Confirmed` : `BSL: ${bslTargetStr} | SSL: ${sslTargetStr}`),
-                        expl: action === 'BUY'
-                            ? `रिटेल ट्रेडर्सचे स्टॉपलॉस ज्या सेल-साइड लिक्विडिटी (<strong>SSL</strong>) खाली होते, तिथे ऑपरेटर्सनी विक (Wick) मारून स्टॉप उडवले आणि लगेच कँडल रेंजच्या आत क्लोज केली (टर्टल सूप रिव्हर्सल). लिक्विडिटी मिळताच वरची मुव्ह कन्फर्म झाली.`
-                            : (action === 'SELL'
-                                ? `रेजिस्टन्स वरील ब्रेकआऊट बायर्सना ट्रॅप करण्यासाठी बाय-साइड लिक्विडिटी (<strong>BSL</strong>) चा स्टॉप हंट करण्यात आला. वर फक्त सुई (Wick) सोडून कँडल खाली क्लोज झाली, ज्यामुळे ऑपरेटर सेलिंग लॉक झाली.`
-                                : `की-स्विंग हाय (BSL) आणि की-स्विंग लो (SSL) लिक्विडिटी पूल्स ट्रॅक केले जात आहेत. ऑपरेटरचा स्टॉप हंट (Wick Raid) झाल्यावरच रिव्हर्सल एन्ट्री वैध होईल.`)
-                    },
-                    // Strategy 6: Multi-Target R:R Capital Protection
-                    {
-                        num: '६',
-                        title: 'Multi-Target R:R & Capital Protection',
-                        statusClass: action === 'BUY' || action === 'SELL' ? (action === 'BUY' ? 'status-buy' : 'status-sell') : 'status-wait',
-                        badgeHtml: action === 'BUY' || action === 'SELL' ? '<span class="badge badge-green">TP1 2R & TP2 3.5R+</span>' : '<span class="badge badge-green">$50 RISK PROTECTED</span>',
-                        metric: action === 'BUY' || action === 'SELL' ? `Risk: $${riskUsd} | SL: ${slStr} | TP1: ${tp1Str} | TP2: ${tp2Str}` : 'Max Risk: $50.00 | Mandatory 1:2+ R:R Guard',
-                        expl: action === 'BUY'
-                            ? `कठोर रिस्क मॅनेजमेंट: स्टॉपलॉस मॅनिप्युलेशन लो खाली सुरक्षित ठेवला आहे ($50 कमाल मर्यादा). TP1 वर 1:2 R:R (1R वर स्टॉप ब्रेक-इव्हन) आणि TP2 वर 1:3.5+ R:R स्नायपर टार्गेट प्लॅन तयार आहे.`
-                            : (action === 'SELL'
-                                ? `कॅपिटल प्रोटेक्शन: स्टॉपलॉस मॅनिप्युलेशन हायच्या पलीकडे सुरक्षित ठेवला आहे. $50 कमाल रिस्क मर्यादेसह TP1 (1:2 R:R) आणि TP2 (1:3.5+ R:R) संस्थात्मक टार्गेट्स ठरवले आहेत.`
-                                : `किमान 1:2 आणि 1:3.5+ रिस्क-रिवॉर्ड मिळणारा सेटअप तयार झाल्यावरच ऑटोमॅटिक ट्रेड जनरेट होईल. तोपर्यंत कॅपिटल 100% सुरक्षित आहे.`)
-                    },
-                    // Strategy 7: RSI Hidden Divergence
-                    {
-                        num: '७',
                         title: 'RSI Hidden Divergence (Trend Continuation)',
                         statusClass: action === 'BUY' ? 'status-buy' : (action === 'SELL' ? 'status-sell' : 'status-wait'),
                         badgeHtml: action === 'BUY' ? '<span class="badge badge-green">HIDDEN BULLISH (CONT)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">HIDDEN BEARISH (CONT)</span>' : '<span class="badge badge-purple">MONITORING</span>'),
@@ -4233,58 +4132,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 chkSessionDetail.textContent = `${kzName}${judas}`;
             }
 
-            // Pillar 4: Fibonacci & OTE (0.618 - 0.707)
-            const chkFibStatus = document.getElementById('chkFibStatus');
-            const chkFibDetail = document.getElementById('chkFibDetail');
-            if (chkFibStatus) {
-                if (fib.in_ote_zone) {
-                    chkFibStatus.className = 'badge badge-gold';
-                    chkFibStatus.textContent = 'IN OTE ZONE';
-                } else {
-                    chkFibStatus.className = fib.zone === 'DISCOUNT' ? 'badge badge-green' : 'badge badge-rose';
-                    chkFibStatus.textContent = fib.zone || 'EQUILIBRIUM';
-                }
-            }
-            if (chkFibDetail) {
-                const eq = fib.equilibrium ? `Eq: ${fib.equilibrium.toFixed(decimals)}` : '--';
-                const oteSweet = fib.ote_sweet_spot ? `OTE 70.7%: ${fib.ote_sweet_spot.toFixed(decimals)}` : '--';
-                chkFibDetail.textContent = `${fib.zone || 'Zone'}: ${eq} | ${oteSweet}`;
-            }
-
-            // Pillar 5: Liquidity Pools & Stop-Loss Hunt
-            const chkLiqStatus = document.getElementById('chkLiqStatus');
-            const chkLiqDetail = document.getElementById('chkLiqDetail');
-            const sweeps = liq.sweeps || {};
-            if (chkLiqStatus) {
-                if (sweeps.has_bullish_sweep) {
-                    chkLiqStatus.className = 'badge badge-green';
-                    chkLiqStatus.textContent = 'SSL SWEPT (TURTLE SOUP)';
-                } else if (sweeps.has_bearish_sweep) {
-                    chkLiqStatus.className = 'badge badge-rose';
-                    chkLiqStatus.textContent = 'BSL SWEPT (TURTLE SOUP)';
-                } else {
-                    chkLiqStatus.className = 'badge badge-cyan';
-                    chkLiqStatus.textContent = 'POOLS MAPPED';
-                }
-            }
-            if (chkLiqDetail) {
-                const bsl = liq.bsl_target ? `BSL: ${liq.bsl_target.toFixed(decimals)}` : 'BSL: --';
-                const ssl = liq.ssl_target ? `SSL: ${liq.ssl_target.toFixed(decimals)}` : 'SSL: --';
-                chkLiqDetail.textContent = `${bsl} | ${ssl}`;
-            }
-
-            // Pillar 6: Multi-Target R:R Capital Protection
-            const chkRiskStatus = document.getElementById('chkRiskStatus');
-            const chkRiskDetail = document.getElementById('chkRiskDetail');
-            if (chkRiskStatus) {
-                chkRiskStatus.className = 'badge badge-green';
-                chkRiskStatus.textContent = 'TP1 2R & TP2 3.5R';
-            }
-            if (chkRiskDetail) {
-                chkRiskDetail.textContent = 'Guaranteed 1:2+ R:R | Strictly $50.00 Max Risk Cap';
-            }
-
-            // Pillar 7: RSI Hidden & Regular Divergence (Trend Continuation)
+            // Pillar 4: RSI Hidden & Regular Divergence (Trend Continuation)
             const chkDivStatus = document.getElementById('chkDivStatus');
             const chkDivDetail = document.getElementById('chkDivDetail');
             if (chkDivStatus) {
@@ -4327,9 +4175,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             // Update Decision Level Metrics
             const lvlDemand = document.getElementById('matrixLevelDemand');
             const lvlSupply = document.getElementById('matrixLevelSupply');
-            const lvlOte = document.getElementById('matrixLevelOte');
             const lvlLiq = document.getElementById('matrixLevelLiq');
-            const lvlRR = document.getElementById('matrixLevelRR');
 
             if (lvlDemand) {
                 lvlDemand.textContent = obs.nearest_demand ? `${obs.nearest_demand.top.toFixed(decimals)} (${obs.nearest_demand.bottom.toFixed(decimals)})` : (data.asian_range && data.asian_range.asian_low ? data.asian_range.asian_low.toFixed(decimals) : '--');
@@ -4337,17 +4183,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             if (lvlSupply) {
                 lvlSupply.textContent = obs.nearest_supply ? `${obs.nearest_supply.bottom.toFixed(decimals)} (${obs.nearest_supply.top.toFixed(decimals)})` : (data.asian_range && data.asian_range.asian_high ? data.asian_range.asian_high.toFixed(decimals) : '--');
             }
-            if (lvlOte) {
-                lvlOte.textContent = fib.ote_sweet_spot ? `Sweet Spot: ${fib.ote_sweet_spot.toFixed(decimals)}` : '--';
-            }
             if (lvlLiq) {
                 const bslStr = liq.bsl_target ? liq.bsl_target.toFixed(decimals) : '--';
                 const sslStr = liq.ssl_target ? liq.ssl_target.toFixed(decimals) : '--';
                 lvlLiq.textContent = `BSL: ${bslStr} | SSL: ${sslStr}`;
-            }
-            if (lvlRR) {
-                const riskUsd = autoSig.risk_usd || 50.0;
-                lvlRR.textContent = `Risk: $${riskUsd.toFixed(2)} | TP1: +$${(riskUsd * 2).toFixed(2)} (2R) | TP2: +$${(riskUsd * 3.5).toFixed(2)} (3.5R)`;
             }
         }
 
@@ -4496,7 +4335,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             // Toggles
             const showSMC = document.getElementById('toggleSMC') ? document.getElementById('toggleSMC').checked : true;
             const showFVG = document.getElementById('toggleFVG') ? document.getElementById('toggleFVG').checked : true;
-            const showFib = document.getElementById('toggleFib') ? document.getElementById('toggleFib').checked : true;
             const showLiq = document.getElementById('toggleLiq') ? document.getElementById('toggleLiq').checked : true;
             const showEMA = document.getElementById('toggleEMA') ? document.getElementById('toggleEMA').checked : true;
 
@@ -4558,50 +4396,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 });
             }
 
-            // Draw Fibonacci Retracements & ICT OTE (0.618 - 0.786)
-            if (showFib && currentChartData.fibonacci && currentChartData.fibonacci.levels) {
-                const fLevels = currentChartData.fibonacci.levels;
-                const fibKeys = [
-                    { k: "0.500", label: "50% EQ", col: "#94a3b8" },
-                    { k: "0.618", label: "61.8% GOLDEN", col: "#eab308" },
-                    { k: "0.707", label: "70.7% ICT OTE", col: "#f59e0b" },
-                    { k: "0.786", label: "78.6% OTE", col: "#d97706" }
-                ];
-
-                // Shaded OTE band between 0.618 and 0.786
-                if (fLevels["0.618"] && fLevels["0.786"]) {
-                    const y618 = yPrice(fLevels["0.618"]);
-                    const y786 = yPrice(fLevels["0.786"]);
-                    const oteTop = Math.min(y618, y786);
-                    const oteH = Math.abs(y786 - y618);
-                    ctx.save();
-                    ctx.fillStyle = "rgba(234, 179, 8, 0.08)";
-                    ctx.fillRect(0, oteTop, priceWidth, oteH);
-                    ctx.restore();
-                }
-
-                fibKeys.forEach(fk => {
-                    const p = fLevels[fk.k];
-                    if (p === undefined || p === null) return;
-                    const y = yPrice(p);
-                    if (y < 0 || y > mainHeight) return;
-
-                    ctx.save();
-                    ctx.strokeStyle = fk.col;
-                    ctx.lineWidth = fk.k === "0.707" ? 1.4 : 1;
-                    ctx.setLineDash(fk.k === "0.707" ? [] : [4, 4]);
-                    ctx.beginPath();
-                    ctx.moveTo(0, y);
-                    ctx.lineTo(priceWidth, y);
-                    ctx.stroke();
-
-                    // Tag on right
-                    ctx.fillStyle = fk.col;
-                    ctx.font = "bold 9px JetBrains Mono, monospace";
-                    ctx.fillText(fk.label + " " + p.toFixed(dec), priceWidth - 145, y - 3);
-                    ctx.restore();
-                });
-            }
 
             // Draw Liquidity Pools (BSL / SSL) and Sweeps
             if (showLiq && currentChartData.liquidity) {
@@ -4643,7 +4437,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     ctx.fillStyle = "#090d16";
                     ctx.font = "bold 8px JetBrains Mono, monospace";
                     ctx.textAlign = "center";
-                    ctx.fillText(isBull ? "[SSL SWEPT - BULLISH TURTLE SOUP]" : "[BSL SWEPT - BEARISH TURTLE SOUP]", priceWidth - 110, y + 3);
+                    ctx.fillText(isBull ? "[SSL SWEPT - LIQUIDITY POOL]" : "[BSL SWEPT - LIQUIDITY POOL]", priceWidth - 110, y + 3);
                     ctx.restore();
                 });
             }
@@ -6788,7 +6582,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
                 // Liquidity / Sweep badge
                 const liq = r.liquidity_state || 'Mapped';
-                const isSwept = liq.includes('SWEPT') || liq.includes('SOUP');
+                const isSwept = liq.includes('SWEPT');
                 const liqClass = isSwept ? (liq.includes('BULLISH') || liq.includes('SSL') ? 'badge-green' : 'badge-rose') : 'badge-cyan';
 
                 // Fib / Zone badge
@@ -6817,7 +6611,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     </td>
                     <td style="font-family:var(--font-mono); font-weight:600;">${priceStr}</td>
                     <td><span class="badge ${trendClass}">${trend}</span> <span style="font-size:10px; color:var(--text-muted); display:block;">${bosChoch}</span></td>
-                    <td><span class="badge ${liqClass}">${liq}</span></td>
+                    <td><span class="badge ${liqClass}">${liq.replace(' (TURTLE SOUP)', '')}</span></td>
                     <td>${zoneBadge}</td>
                     <td>${kzBadge}</td>
                     <td><span class="badge ${scoreClass}">${score}% [${grade}]</span></td>
