@@ -1026,6 +1026,7 @@ def observe_pair(
             "paper_mode": True,
             "disclaimer": disclaimer_text,
             "auto_signal": auto_sig,
+            "volume_delta": {"latest_delta": 0.0, "cumulative_delta": 0.0, "bias": "NEUTRAL", "delta_ratio": 50.0},
         }
 
     if live_tick is None and offline_data is None and offline_file is None and canon in ("XAU/USD", "BTC/USD"):
@@ -1181,6 +1182,7 @@ def observe_pair(
             "paper_mode": True,
             "disclaimer": disclaimer_text,
             "auto_signal": auto_sig,
+            "volume_delta": calculate_volume_delta(candles, symbol=canon),
         }
 
     # 4. Scanner & Technical Context
@@ -1429,6 +1431,7 @@ def observe_pair(
         "liquidity": confluence_sig.get("components", {}).get("liquidity"),
         "ict": confluence_sig.get("components", {}).get("ict"),
         "divergence": confluence_sig.get("components", {}).get("divergence"),
+        "volume_delta": calculate_volume_delta(candles, symbol=canon),
         "paper_simulation": paper_simulation,
         "auto_signal": auto_sig,
         "paper_mode": True,

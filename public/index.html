@@ -1834,10 +1834,10 @@
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
                                     5. Volume Delta & CVD
                                 </span>
-                                <span id="chkDeltaStatus" class="badge badge-green">BUYING PRESSURE</span>
+                                <span id="chkDeltaStatus" class="badge badge-amber">NEUTRAL DELTA</span>
                             </div>
                             <div id="chkDeltaDetail" class="check-card-detail">
-                                Order Flow: Buyers dominating | CVD trending up
+                                Order Flow: Balanced Flow | CVD Calculating...
                             </div>
                         </div>
                     </div>
@@ -3373,6 +3373,25 @@
                 const tp1Str = autoSig.target_tp1 ? Number(autoSig.target_tp1).toFixed(decimals) : '--';
                 const tp2Str = autoSig.target_tp2 ? Number(autoSig.target_tp2).toFixed(decimals) : '--';
 
+                // Order Flow & Volume Delta Metrics
+                const vDelta = data.volume_delta || {};
+                let curDelta = 0.0;
+                if (vDelta.latest_delta !== undefined && vDelta.latest_delta !== null) {
+                    curDelta = Number(vDelta.latest_delta);
+                } else if (data.candles && data.candles.length && data.candles[data.candles.length - 1].delta !== undefined) {
+                    curDelta = Number(data.candles[data.candles.length - 1].delta);
+                }
+
+                let curCvd = 0.0;
+                if (vDelta.cumulative_delta !== undefined && vDelta.cumulative_delta !== null) {
+                    curCvd = Number(vDelta.cumulative_delta);
+                } else if (data.candles && data.candles.length && data.candles[data.candles.length - 1].cvd !== undefined) {
+                    curCvd = Number(data.candles[data.candles.length - 1].cvd);
+                }
+
+                const isPosDelta = curDelta > 0;
+                const isNegDelta = curDelta < 0;
+
                 const strats = [
                     // Strategy 1: SMC Market Structure
                     {
@@ -3430,12 +3449,18 @@
                     {
                         num: '५',
                         title: 'Volume Delta & Order Flow CVD',
-                        statusClass: (data.volume_delta && data.volume_delta.latest_delta >= 0) ? 'status-buy' : 'status-sell',
-                        badgeHtml: (data.volume_delta && data.volume_delta.latest_delta >= 0) ? '<span class="badge badge-green">BUYING PRESSURE</span>' : '<span class="badge badge-rose">SELLING PRESSURE</span>',
-                        metric: `Bar Delta: ${data.volume_delta && data.volume_delta.latest_delta >= 0 ? '+' : ''}${Math.round(data.volume_delta ? data.volume_delta.latest_delta : 0).toLocaleString()} | CVD: ${data.volume_delta && data.volume_delta.cumulative_delta >= 0 ? '+' : ''}${Math.round(data.volume_delta ? data.volume_delta.cumulative_delta : 0).toLocaleString()}`,
-                        expl: (data.volume_delta && data.volume_delta.latest_delta >= 0)
+                        statusClass: isPosDelta ? 'status-buy' : (isNegDelta ? 'status-sell' : 'status-wait'),
+                        badgeHtml: isPosDelta
+                            ? '<span class="badge badge-green">BUYING PRESSURE</span>'
+                            : (isNegDelta
+                                ? '<span class="badge badge-rose">SELLING PRESSURE</span>'
+                                : '<span class="badge badge-amber">BALANCED FLOW</span>'),
+                        metric: `Bar Delta: ${isPosDelta ? '+' : ''}${Math.round(curDelta).toLocaleString()} | CVD: ${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()}`,
+                        expl: isPosDelta
                             ? `कँडलमध्ये आक्रमक खरेदीदार (Aggressive Buyers) वर्चस्व गाजवत आहेत (<strong>Positive Delta</strong>). Cumulative Volume Delta (CVD) वरच्या दिशेने जात असून संस्थात्मक खरेदीचा फ्लो स्पष्ट दिसत आहे.`
-                            : `कँडलमध्ये आक्रमक विक्रेत्यांचे प्राबल्य आहे (<strong>Negative Delta</strong>). Cumulative Volume Delta (CVD) खाली जात असून सेलिंग प्रेशर निर्माण झाले आहे.`
+                            : (isNegDelta
+                                ? `कँडलमध्ये आक्रमक विक्रेत्यांचे प्राबल्य आहे (<strong>Negative Delta</strong>). Cumulative Volume Delta (CVD) खाली जात असून सेलिंग प्रेशर निर्माण झाले आहे.`
+                                : `कँडलमध्ये खरेदीदार आणि विक्रेते संतुलित (Equal Equilibrium) आहेत (<strong>Neutral Delta: 0</strong>). संस्थात्मक ऑर्डर फ्लो स्पष्ट दिशेच्या प्रतीक्षेत आहे.`)
                     }
                 ];
 
@@ -3512,45 +3537,38 @@
             }
 
             // Update Volume Delta in Card 1 & Card 2
-            const vDelta = data.volume_delta || {};
-            const curDelta = vDelta.latest_delta !== undefined ? vDelta.latest_delta : (data.candles && data.candles.length ? (data.candles[data.candles.length - 1].delta || 0.0) : 0.0);
-            const curCvd = vDelta.cumulative_delta !== undefined ? vDelta.cumulative_delta : (data.candles && data.candles.length ? (data.candles[data.candles.length - 1].cvd || 0.0) : 0.0);
-
             const deltaEl = document.getElementById('deltaDisplay');
             if (deltaEl) {
-                const isPos = curDelta > 0;
-                const isNeg = curDelta < 0;
-                deltaEl.style.color = isPos ? 'var(--accent-green)' : (isNeg ? 'var(--accent-rose)' : 'var(--accent-amber)');
-                deltaEl.textContent = `${isPos ? '+' : ''}${Math.round(curDelta).toLocaleString()} (${isPos ? 'Bullish Delta' : (isNeg ? 'Bearish Delta' : 'Neutral')})`;
+                deltaEl.style.color = isPosDelta ? 'var(--accent-green)' : (isNegDelta ? 'var(--accent-rose)' : 'var(--accent-amber)');
+                deltaEl.textContent = `${isPosDelta ? '+' : ''}${Math.round(curDelta).toLocaleString()} (${isPosDelta ? 'Bullish Delta' : (isNegDelta ? 'Bearish Delta' : 'Neutral')})`;
             }
 
             const cvdEl = document.getElementById('cvdDisplay');
             if (cvdEl) {
-                const isPos = curCvd > 0;
-                cvdEl.style.color = isPos ? 'var(--accent-cyan)' : 'var(--accent-rose)';
-                cvdEl.textContent = `${isPos ? '+' : ''}${Math.round(curCvd).toLocaleString()} (${isPos ? 'Accumulation' : 'Distribution'})`;
+                cvdEl.style.color = curCvd > 0 ? 'var(--accent-cyan)' : (curCvd < 0 ? 'var(--accent-rose)' : 'var(--accent-amber)');
+                cvdEl.textContent = `${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()} (${curCvd > 0 ? 'Accumulation' : (curCvd < 0 ? 'Distribution' : 'Neutral')})`;
             }
 
             // Pillar 5: Volume Delta & CVD
             const chkDeltaStatus = document.getElementById('chkDeltaStatus');
             const chkDeltaDetail = document.getElementById('chkDeltaDetail');
             if (chkDeltaStatus) {
-                const isPos = curDelta >= 0;
-                chkDeltaStatus.className = isPos ? 'badge badge-green' : 'badge badge-rose';
-                chkDeltaStatus.textContent = isPos ? 'BUYING DELTA' : 'SELLING DELTA';
+                chkDeltaStatus.className = isPosDelta ? 'badge badge-green' : (isNegDelta ? 'badge badge-rose' : 'badge badge-amber');
+                chkDeltaStatus.textContent = isPosDelta ? 'BUYING DELTA' : (isNegDelta ? 'SELLING DELTA' : 'NEUTRAL DELTA');
             }
             if (chkDeltaDetail) {
-                chkDeltaDetail.textContent = `Order Flow: ${curDelta >= 0 ? 'Aggressive Buyers' : 'Aggressive Sellers'} (${curDelta >= 0 ? '+' : ''}${Math.round(curDelta).toLocaleString()}) | CVD: ${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()}`;
+                const deltaLabel = isPosDelta ? 'Aggressive Buyers' : (isNegDelta ? 'Aggressive Sellers' : 'Balanced Flow');
+                chkDeltaDetail.textContent = `Order Flow: ${deltaLabel} (${isPosDelta ? '+' : ''}${Math.round(curDelta).toLocaleString()}) | CVD: ${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()}`;
             }
 
             const lvlDelta = document.getElementById('matrixLevelDelta');
             const lvlCvd = document.getElementById('matrixLevelCvd');
             if (lvlDelta) {
-                lvlDelta.style.color = curDelta >= 0 ? 'var(--accent-green)' : 'var(--accent-rose)';
-                lvlDelta.textContent = `${curDelta >= 0 ? '+' : ''}${Math.round(curDelta).toLocaleString()}`;
+                lvlDelta.style.color = isPosDelta ? 'var(--accent-green)' : (isNegDelta ? 'var(--accent-rose)' : 'var(--accent-amber)');
+                lvlDelta.textContent = `${isPosDelta ? '+' : ''}${Math.round(curDelta).toLocaleString()}`;
             }
             if (lvlCvd) {
-                lvlCvd.style.color = curCvd >= 0 ? 'var(--accent-cyan)' : 'var(--accent-rose)';
+                lvlCvd.style.color = curCvd > 0 ? 'var(--accent-cyan)' : (curCvd < 0 ? 'var(--accent-rose)' : 'var(--accent-amber)');
                 lvlCvd.textContent = `${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()}`;
             }
 
