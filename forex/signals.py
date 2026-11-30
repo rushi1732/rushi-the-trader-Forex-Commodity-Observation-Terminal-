@@ -317,9 +317,10 @@ def evaluate_confluence_signal(
             bearish_score += 15
             bearish_factors.append(f"Price filling Bearish FVG ({inside_fvg['bottom']} - {inside_fvg['top']})")
 
-    # Factor D: Dealing Range (Premium vs Discount)
+    # Factor D: Fibonacci OTE & Dealing Range (Premium vs Discount)
     zone = fib_data.get("zone", "EQUILIBRIUM")
     in_ote = fib_data.get("in_ote_zone", False)
+    sweet_spot = fib_data.get("ote_sweet_spot")
 
     if zone == "DISCOUNT":
         if not htf_bearish and (not is_bearish_momentum or (latest_choch and latest_choch.get("direction") == "BULLISH")):
@@ -330,7 +331,15 @@ def evaluate_confluence_signal(
             bearish_score += 10
             bearish_factors.append(f"Price in Premium Zone (> Equilibrium {fib_data.get('equilibrium')}) - Favorable for Shorts")
 
-    # Factor E: Liquidity Sweeps
+    if in_ote:
+        if zone == "DISCOUNT" and not htf_bearish and not is_bearish_momentum:
+            bullish_score += 15
+            bullish_factors.append(f"In ICT Optimal Trade Entry (OTE) 61.8% - 78.6% Golden Pocket (Sweet spot: {sweet_spot})")
+        elif zone == "PREMIUM" and not htf_bullish and not is_bullish_momentum:
+            bearish_score += 15
+            bearish_factors.append(f"In ICT Optimal Trade Entry (OTE) 61.8% - 78.6% Golden Pocket (Sweet spot: {sweet_spot})")
+
+    # Factor E: Liquidity Sweeps & Stop-Loss Hunt (Turtle Soup)
     sweeps = liq_data.get("sweeps", {})
     if sweeps.get("has_bullish_sweep"):
         latest_sw = sweeps.get("latest_sweep", {})
@@ -339,8 +348,8 @@ def evaluate_confluence_signal(
         # In a real institutional SSL sweep, price must wick below and close firmly back ABOVE the level
         if sw_idx >= len(candles) - 3 and c_last["close"] > latest_sw.get("level_price", 0):
             bullish_score += 25
-            desc = latest_sw.get("description", "Sell-Side Liquidity Swept").replace(" (Stop Hunt)", "")
-            bullish_factors.append(f"[LIQUIDITY SWEEP] {desc}")
+            desc = latest_sw.get("description", "Sell-Side Liquidity Swept (Stop Hunt)")
+            bullish_factors.append(f"[LIQUIDITY HUNT] {desc}")
 
     if sweeps.get("has_bearish_sweep"):
         latest_sw = sweeps.get("latest_sweep", {})
@@ -349,8 +358,8 @@ def evaluate_confluence_signal(
         # In a real institutional BSL sweep, price must wick above and close firmly back BELOW the level
         if sw_idx >= len(candles) - 3 and c_last["close"] < latest_sw.get("level_price", 0):
             bearish_score += 25
-            desc = latest_sw.get("description", "Buy-Side Liquidity Swept").replace(" (Stop Hunt)", "")
-            bearish_factors.append(f"[LIQUIDITY SWEEP] {desc}")
+            desc = latest_sw.get("description", "Buy-Side Liquidity Swept (Stop Hunt)")
+            bearish_factors.append(f"[LIQUIDITY HUNT] {desc}")
 
     # Factor F: ICT Session & Killzones
     kz_data = ict_data.get("killzones", {})
@@ -412,15 +421,7 @@ def evaluate_confluence_signal(
             bearish_entry_zones.append(f"Bearish Supply Zone ({nearest_supply['bottom']} - {nearest_supply['top']})")
 
     # Proximity & Mitigation to Active Order Block (Tapping outer boundary within institutional buffer)
-    is_gold = "XAU" in canon
-    is_btc = "BTC" in canon
-    if is_btc:
-        ob_mitigation_buf = max(500.0, current_price * 0.009)
-    elif is_gold:
-        ob_mitigation_buf = max(pip_size * 35, current_price * 0.004)
-    else:
-        ob_mitigation_buf = max(pip_size * 12, from_pips(canon, 12.0))
-
+    ob_mitigation_buf = max(80.0, current_price * 0.0012) if "BTC" in canon else max(pip_size * 5, from_pips(canon, 6.0))
     if nearest_demand and abs(current_price - nearest_demand["top"]) <= ob_mitigation_buf:
         bullish_entry_zones.append(f"Bullish Demand Mitigation Zone ({nearest_demand['bottom']:.{decimals}f} - {nearest_demand['top']:.{decimals}f})")
     if nearest_supply and abs(current_price - nearest_supply["bottom"]) <= ob_mitigation_buf:
@@ -433,20 +434,32 @@ def evaluate_confluence_signal(
         elif inside_fvg.get("type") == "BEARISH_FVG":
             bearish_entry_zones.append(f"Bearish FVG Zone ({inside_fvg['bottom']} - {inside_fvg['top']})")
 
+    # C. Fibonacci Optimal Trade Entry (OTE 61.8% - 78.6% Golden Pocket)
+    if in_ote:
+        ote_top = fib_data.get("ote_zone", {}).get("top", 0)
+        ote_bot = fib_data.get("ote_zone", {}).get("bottom", 0)
+        ote_range_str = f"({min(ote_top, ote_bot):.{decimals}f} - {max(ote_top, ote_bot):.{decimals}f})"
+        if zone == "DISCOUNT":
+            bullish_entry_zones.append(f"Fibonacci Discount OTE Zone {ote_range_str}")
+        elif zone == "PREMIUM":
+            bearish_entry_zones.append(f"Fibonacci Premium OTE Zone {ote_range_str}")
+
+    # D. Liquidity Sweep & Stop-Loss Hunt (Turtle Soup Reversal Zone on latest/recent candle)
     recent_sweeps = liq_data.get("sweeps", {}).get("recent_sweeps", [])
+    sweep_entry_buffer = max(120.0, current_price * 0.0018) if "BTC" in canon else max(pip_size * 12, from_pips(canon, 15.0))
     recent_ssl = [s for s in recent_sweeps if s.get("sentiment") == "BULLISH" and s.get("candle_index", 0) >= len(candles) - 3]
+    if recent_ssl and abs(current_price - recent_ssl[-1]["level_price"]) <= sweep_entry_buffer:
+        bullish_entry_zones.append(f"Turtle Soup SSL Sweep Zone at {recent_ssl[-1]['level_price']:.{decimals}f}")
+
     recent_bsl = [s for s in recent_sweeps if s.get("sentiment") == "BEARISH" and s.get("candle_index", 0) >= len(candles) - 3]
+    if recent_bsl and abs(current_price - recent_bsl[-1]["level_price"]) <= sweep_entry_buffer:
+        bearish_entry_zones.append(f"Turtle Soup BSL Sweep Zone at {recent_bsl[-1]['level_price']:.{decimals}f}")
 
     # E. Market Structure Breakout Retest (BOS / CHoCH) & Trend Continuation Zone
-    # Price actively in breakout or retesting broken structure level within institutional proximity buffer
+    # Price MUST be actively retesting the broken structure level within institutional proximity buffer
     choch_bars_ago = (len(candles) - 1 - latest_choch.get("broken_at_index", 0)) if latest_choch else 999
     bos_bars_ago = (len(candles) - 1 - latest_bos.get("broken_at_index", 0)) if latest_bos else 999
-    if is_btc:
-        bos_retest_buf = max(800.0, current_price * 0.015)
-    elif is_gold:
-        bos_retest_buf = max(pip_size * 60, current_price * 0.0065)
-    else:
-        bos_retest_buf = max(pip_size * 12, from_pips(canon, 12.0))
+    bos_retest_buf = max(100.0, current_price * 0.0015) if "BTC" in canon else max(pip_size * 10, from_pips(canon, 12.0))
 
     if latest_bos and bos_bars_ago <= 8:
         if latest_bos.get("direction") == "BULLISH" and abs(current_price - latest_bos["price"]) <= bos_retest_buf:
@@ -460,18 +473,12 @@ def evaluate_confluence_signal(
             bearish_entry_zones.append(f"Bearish CHoCH Retest & Reversal Zone at {latest_choch['price']:.{decimals}f}")
 
     # F. Dynamic Institutional Trend Support / EMA-9/21 Value Area (Must not buy in Premium or sell in Discount)
-    if is_btc:
-        ema_val_buf = max(400.0, current_price * 0.0075)
-    elif is_gold:
-        ema_val_buf = max(pip_size * 45, current_price * 0.005)
-    else:
-        ema_val_buf = max(pip_size * 8, from_pips(canon, 8.0))
-
-    if is_bullish_momentum and ema9 and ema21 and (zone != "PREMIUM" or htf_bullish or trend == "BULLISH"):
-        if current_price >= (ema21 - (pip_size * 2)) and abs(current_price - ema9) <= ema_val_buf:
+    ema_val_buf = max(50.0, current_price * 0.0008) if "BTC" in canon else max(pip_size * 6, from_pips(canon, 8.0))
+    if is_bullish_momentum and ema9 and ema21 and zone != "PREMIUM":
+        if current_price >= ema21 and abs(current_price - ema9) <= ema_val_buf:
             bullish_entry_zones.append(f"Dynamic Institutional EMA-9/21 Support Zone ({ema9:.{decimals}f})")
-    elif is_bearish_momentum and ema9 and ema21 and (zone != "DISCOUNT" or htf_bearish or trend == "BEARISH"):
-        if current_price <= (ema21 + (pip_size * 2)) and abs(current_price - ema9) <= ema_val_buf:
+    elif is_bearish_momentum and ema9 and ema21 and zone != "DISCOUNT":
+        if current_price <= ema21 and abs(current_price - ema9) <= ema_val_buf:
             bearish_entry_zones.append(f"Dynamic Institutional EMA-9/21 Resistance Zone ({ema9:.{decimals}f})")
 
     # Hard Trend Filter & Veto check:
@@ -484,7 +491,8 @@ def evaluate_confluence_signal(
     l_wick = min(c_last.get("open", 0), c_last.get("close", 0)) - c_last.get("low", 0)
 
     has_bullish_reversal = bool(
-        latest_choch and latest_choch.get("direction") == "BULLISH" and choch_bars_ago <= 6 and (u_wick / c_rng) < 0.35
+        (latest_choch and latest_choch.get("direction") == "BULLISH" and choch_bars_ago <= 6 and (u_wick / c_rng) < 0.35) or
+        (recent_ssl and (l_wick / c_rng) >= 0.40 and c_last.get("close", 0) > c_last.get("open", 0))
     )
 
     if htf_bearish and not has_bullish_reversal:
@@ -493,7 +501,8 @@ def evaluate_confluence_signal(
         bullish_factors.append("[HTF TREND VETO] BUY prohibited: 15m HTF Macro Trend is BEARISH (15m EMA-21 < EMA-50). Never buy into macro selloffs.")
 
     has_bearish_reversal = bool(
-        latest_choch and latest_choch.get("direction") == "BEARISH" and choch_bars_ago <= 6 and (l_wick / c_rng) < 0.35
+        (latest_choch and latest_choch.get("direction") == "BEARISH" and choch_bars_ago <= 6 and (l_wick / c_rng) < 0.35) or
+        (recent_bsl and (u_wick / c_rng) >= 0.40 and c_last.get("close", 0) < c_last.get("open", 0))
     )
 
     if htf_bullish and not has_bearish_reversal:
@@ -520,19 +529,19 @@ def evaluate_confluence_signal(
         bearish_factors.append("[TREND VETO] Counter-trend SELL prohibited: Bullish momentum/structure active without confirmed displacement Bearish CHoCH")
 
     # 3. Liquidity Trap & Judas Swing Guard:
-    # If recent BSL sweep printed a heavy rejection wick or violent dump bar, block BUY
-    has_bsl_dump = bool(recent_bsl and ((c_last.get("close", 0) < c_last.get("open", 0) and (u_wick / c_rng) >= 0.45) or (u_wick / c_rng) >= 0.55))
-    if has_bsl_dump:
+    # If recent BSL sweep printed a heavy rejection wick or dumped, block BUY
+    has_bsl_dump = bool(recent_bsl and (c_last.get("close", 0) < c_last.get("open", 0) or (u_wick / c_rng) >= 0.35))
+    if has_bsl_dump or (c_last.get("close", 0) > c_last.get("open", 0) and (u_wick / c_rng) >= 0.40):
         bullish_entry_zones = []
         bullish_score = min(bullish_score, 30)
-        bullish_factors.append("[LIQUIDITY TRAP GUARD] BUY blocked: Buy-Side Liquidity swept with heavy upper rejection wick. Risk of institutional dump.")
+        bullish_factors.append("[LIQUIDITY TRAP GUARD] BUY blocked: Buy-Side Liquidity swept / Heavy upper rejection wick. Risk of institutional dump.")
 
-    # If recent SSL sweep printed a heavy lower rejection wick or violent pump bar, block SELL
-    has_ssl_pump = bool(recent_ssl and ((c_last.get("close", 0) > c_last.get("open", 0) and (l_wick / c_rng) >= 0.45) or (l_wick / c_rng) >= 0.55))
-    if has_ssl_pump:
+    # If recent SSL sweep printed a heavy lower rejection wick or pumped, block SELL
+    has_ssl_pump = bool(recent_ssl and (c_last.get("close", 0) > c_last.get("open", 0) or (l_wick / c_rng) >= 0.35))
+    if has_ssl_pump or (c_last.get("close", 0) < c_last.get("open", 0) and (l_wick / c_rng) >= 0.40):
         bearish_entry_zones = []
         bearish_score = min(bearish_score, 30)
-        bearish_factors.append("[LIQUIDITY TRAP GUARD] SELL blocked: Sell-Side Liquidity swept with heavy lower rejection wick. Risk of institutional rally.")
+        bearish_factors.append("[LIQUIDITY TRAP GUARD] SELL blocked: Sell-Side Liquidity swept / Heavy lower rejection wick. Risk of institutional rally.")
 
     # Opposing Order Block Clearance (Room-to-Run Protection):
     # Prohibit entering BUY directly into unmitigated Supply Block if ceiling is within immediate collision buffer
@@ -629,7 +638,7 @@ def evaluate_confluence_signal(
         else:
             base_factors = bullish_factors if bullish_score >= bearish_score else bearish_factors
         if bullish_score >= 50 or bearish_score >= 50:
-            active_factors = ["[OUTSIDE ENTRY ZONE] Price is outside valid entry zones (OB/FVG/Structure Retest). Waiting for entry zone."] + base_factors
+            active_factors = ["[OUTSIDE ENTRY ZONE] Price is outside valid entry zones (OB/FVG/OTE/Sweep). Waiting for entry zone."] + base_factors
         else:
             active_factors = base_factors
 
@@ -649,12 +658,12 @@ def evaluate_confluence_signal(
             veto_reason = f"Forbidden non-physical entry zone: {active_entry_zone}"
 
         # 2. HTF Macro Trend check
-        if signal_side == "BUY" and (htf_bearish or trend == "BEARISH") and not has_bullish_reversal:
+        if signal_side == "BUY" and htf_bearish and not has_bullish_reversal:
             is_vetoed = True
-            veto_reason = "Counter-trend BUY against Bearish trend without confirmed displacement CHoCH or sweep"
-        elif signal_side == "SELL" and (htf_bullish or trend == "BULLISH") and not has_bearish_reversal:
+            veto_reason = "Counter-trend BUY against 15m HTF Bearish trend without confirmed displacement CHoCH or sweep"
+        elif signal_side == "SELL" and htf_bullish and not has_bearish_reversal:
             is_vetoed = True
-            veto_reason = "Counter-trend SELL against Bullish trend without confirmed displacement CHoCH or sweep"
+            veto_reason = "Counter-trend SELL against 15m HTF Bullish trend without confirmed displacement CHoCH or sweep"
 
         # 3. Candlestick pressure check
         if signal_side == "BUY" and c_close < c_open and (c_open - c_close) >= (c_rng * 0.45) and (l_wick / c_rng) < 0.35:
@@ -665,16 +674,12 @@ def evaluate_confluence_signal(
             veto_reason = "SELL rejected on strong bullish pump candle"
 
         # 4. Dealing Range sanity check
-        if signal_side == "BUY" and zone == "PREMIUM":
-            has_expansion = (latest_bos and latest_bos.get("direction") == "BULLISH") or (is_bullish_momentum and not htf_bearish) or (trend == "BULLISH" and not htf_bearish)
-            if not has_expansion:
-                is_vetoed = True
-                veto_reason = "BUY prohibited in Premium Dealing Range without confirmed breakout expansion or active bullish trend momentum"
-        elif signal_side == "SELL" and zone == "DISCOUNT":
-            has_breakdown = (latest_bos and latest_bos.get("direction") == "BEARISH") or (is_bearish_momentum and not htf_bullish) or (trend == "BEARISH" and not htf_bullish)
-            if not has_breakdown:
-                is_vetoed = True
-                veto_reason = "SELL prohibited in Discount Dealing Range without confirmed breakdown expansion or active bearish trend momentum"
+        if signal_side == "BUY" and zone == "PREMIUM" and not (latest_bos and latest_bos.get("direction") == "BULLISH"):
+            is_vetoed = True
+            veto_reason = "BUY prohibited in Premium Dealing Range without confirmed breakout expansion"
+        elif signal_side == "SELL" and zone == "DISCOUNT" and not (latest_bos and latest_bos.get("direction") == "BEARISH"):
+            is_vetoed = True
+            veto_reason = "SELL prohibited in Discount Dealing Range without confirmed breakdown expansion"
 
         if is_vetoed:
             signal_side = "NEUTRAL"

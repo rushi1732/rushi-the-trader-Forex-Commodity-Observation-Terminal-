@@ -744,18 +744,10 @@ class TestSignalStability(unittest.TestCase):
     def test_gold_stop_loss_strictly_between_100_and_150_pips(self):
         """XAU/USD execution plan strictly clamps Stop Loss between 100 and 150 pips (never exceeds 150 pips)."""
         from forex.signals import evaluate_confluence_signal
+        from forex.data import fetch_chart
 
-        candles = []
-        base_t = 1700000000
-        for i in range(40):
-            candles.append({
-                "timestamp": base_t + i * 300,
-                "open": 2700.0 + i * 0.2,
-                "high": 2701.0 + i * 0.2,
-                "low": 2699.0 + i * 0.2,
-                "close": 2700.5 + i * 0.2,
-                "volume": 1000,
-            })
+        chart = fetch_chart("XAU/USD", "5m", "2d")
+        candles = chart.get("candles", [])
         if candles:
             candles_test = [dict(c) for c in candles]
             last_close = candles_test[-1]["close"]

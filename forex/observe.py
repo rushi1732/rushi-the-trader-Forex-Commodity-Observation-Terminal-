@@ -84,9 +84,9 @@ def check_data_freshness(
 
     # If live spot tick is active (Twelve Data or WebSocket), data is fresh
     if live_tick and isinstance(live_tick, dict):
-        rec_at = float(live_tick.get("received_at") or live_tick.get("timestamp") or 0)
-        if rec_at > 0 and (time.time() - rec_at < 600):
-            return True, round(max(0.0, time.time() - rec_at) / 60.0, 1), f"Live spot tick active ({int(max(0.0, time.time() - rec_at))}s ago)"
+        rec_at = float(live_tick.get("received_at", 0) or 0)
+        if rec_at > 0 and (time.time() - rec_at < 300):
+            return True, round((time.time() - rec_at) / 60.0, 1), f"Live spot tick active ({int(time.time() - rec_at)}s ago)"
 
     candle_dt = datetime.fromtimestamp(latest_timestamp, tz=timezone.utc)
     age_seconds = (now_utc - candle_dt).total_seconds()
@@ -110,56 +110,6 @@ def check_data_freshness(
     return True, age_minutes, f"Fresh data ({age_minutes:.1f} minutes old)"
 
 
-STATE_FILE_PATH = os.path.join(os.path.dirname(__file__), "state", "active_signals.json")
-
-
-def _get_signal_state_paths() -> List[str]:
-    paths = []
-    try:
-        import tempfile
-        tmp_p = os.path.join(tempfile.gettempdir(), "day_trader_active_signals.json")
-        paths.append(tmp_p)
-    except Exception:
-        pass
-    paths.append(STATE_FILE_PATH)
-    return paths
-
-
-def _load_persisted_signals() -> Dict[str, Dict[str, Any]]:
-    best_data = {}
-    best_mtime = -1.0
-    for p in _get_signal_state_paths():
-        if os.path.exists(p):
-            try:
-                mt = os.path.getmtime(p)
-                with open(p, "r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-                    if isinstance(data, dict):
-                        if mt > best_mtime:
-                            best_mtime = mt
-                            best_data = data
-            except Exception:
-                pass
-    now_ts = time.time()
-    valid_signals = {}
-    for sym, sig in best_data.items():
-        c_ts = sig.get("created_timestamp") or sig.get("confirmed_candle_ts") or 0
-        if c_ts > 0 and (now_ts - c_ts) > 14400:
-            continue
-        valid_signals[sym] = sig
-    return valid_signals
-
-
-def _save_persisted_signals(signals: Dict[str, Dict[str, Any]]) -> None:
-    for p in _get_signal_state_paths():
-        try:
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "w", encoding="utf-8") as fh:
-                json.dump(signals, fh)
-        except Exception:
-            continue
-
-
 class SignalStateManager:
     """Thread-safe persistent signal state manager ensuring:
     1. Signal Confirmation: BUY or SELL generated ONLY when market price is inside a valid Entry Zone and all strategy conditions are met.
@@ -173,7 +123,7 @@ class SignalStateManager:
     """
 
     def __init__(self) -> None:
-        self._active_signals: Dict[str, Dict[str, Any]] = _load_persisted_signals()
+        self._active_signals: Dict[str, Dict[str, Any]] = {}
         self._cooldown: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
 
@@ -186,15 +136,10 @@ class SignalStateManager:
             else:
                 self._active_signals.clear()
                 self._cooldown.clear()
-            _save_persisted_signals(self._active_signals)
 
     def get_active_signal(self, symbol: str) -> Optional[Dict[str, Any]]:
         canon = normalize_symbol(symbol)
         with self._lock:
-            if canon not in self._active_signals:
-                disk = _load_persisted_signals()
-                if canon in disk:
-                    self._active_signals[canon] = disk[canon]
             sig = self._active_signals.get(canon)
             return dict(sig) if sig else None
 
@@ -335,10 +280,6 @@ class SignalStateManager:
 
         # 4. Check Existing Active Confirmed Signal (Req 3, 4, 6, 7 - Persistence & Invalidation)
         with self._lock:
-            if canon not in self._active_signals and not is_offline_test:
-                disk = _load_persisted_signals()
-                if canon in disk:
-                    self._active_signals[canon] = disk[canon]
             active = self._active_signals.get(canon) if not is_offline_test else None
 
         if active and active.get("action") in ("BUY", "SELL"):
@@ -410,9 +351,6 @@ class SignalStateManager:
                                 active["tp1_hit"] = True
                                 active["status_label"] = "SELL (TP1 REACHED - TRAILED TO +1R)"
 
-                if active.get("is_breakeven_protected") or active.get("tp1_hit"):
-                    _save_persisted_signals(self._active_signals)
-
             is_sl_hit = False
             is_tp2_hit = False
 
@@ -464,15 +402,15 @@ class SignalStateManager:
                 elif side == "SELL" and scan_dir == "BULLISH" and initial_scan_dir != "BULLISH":
                     is_trend_reversed = True
 
-            # Check signal age (4 hours max duration for intraday 5m setup without hitting target)
+            # Check signal age (90 minutes max duration for intraday 5m setup without hitting target)
             signal_ts = active.get("confirmed_candle_ts") or active.get("created_timestamp")
             is_time_expired = False
             if signal_ts and candles:
                 curr_ts = candles[-1].get("timestamp", 0)
-                if curr_ts > 0 and (curr_ts - signal_ts) >= 14400:  # 4 hours
+                if curr_ts > 0 and (curr_ts - signal_ts) >= 5400:  # 90 minutes
                     is_time_expired = True
             created_ts = active.get("created_timestamp", 0)
-            if created_ts > 0 and (now_utc.timestamp() - created_ts) >= 14400:
+            if created_ts > 0 and (now_utc.timestamp() - created_ts) >= 5400:
                 is_time_expired = True
 
             if is_sl_hit or is_tp2_hit or is_struct_break or is_price_insane or is_trend_reversed or is_time_expired:
@@ -481,7 +419,6 @@ class SignalStateManager:
                 is_t1_hit = bool(active.get("tp1_hit"))
                 with self._lock:
                     self._active_signals.pop(canon, None)
-                    _save_persisted_signals(self._active_signals)
                     self._cooldown[canon] = {
                         "invalidated_side": side,
                         "invalidated_at": now_utc.timestamp(),
@@ -630,9 +567,6 @@ class SignalStateManager:
             candidate_factors = ["Candle closed beyond breakout boundary in valid entry zone"]
             candidate_reason = f"Confirmed {b_side} signal: completed candle closed beyond setup boundary. 2R target planned."
 
-        cand_score = (confluence_signal or {}).get("confluence_score", 0) if confluence_signal else 0
-        is_elite_setup = (cand_score >= 80)
-
         # Cooldown check:
         # 1. Anti-Whiplash Reversal Protection: Enforce at least 3 confirmed candles (15m) cooldown before reversing direction
         # 2. Circuit Breaker after Stop Loss hit: Enforce 3-bar (15m) cooldown to prevent consecutive losses
@@ -643,8 +577,6 @@ class SignalStateManager:
                 last_inv_side = cooldown.get("invalidated_side")
                 last_candle_cd = cooldown.get("candle_ts", 0)
                 cd_reason = cooldown.get("reason")
-                inv_at = cooldown.get("invalidated_at", 0)
-                elapsed_sec = (now_utc.timestamp() - inv_at) if inv_at > 0 else 999999
 
                 bars_passed = 0
                 if candles:
@@ -653,22 +585,21 @@ class SignalStateManager:
                             break
                         bars_passed += 1
 
-                # 1. Anti-Whiplash Reversal: Prohibit reversing direction within 3 bars (15m / 900s) after invalidation/SL
+                # 1. Anti-Whiplash Reversal: Prohibit reversing direction within 3 bars (15m) after invalidation/SL
                 if last_inv_side and last_inv_side != candidate_action:
-                    if bars_passed < 3 and elapsed_sec < 900:
+                    if bars_passed < 3:
                         candidate_action = None
-                # 2. Re-entry Circuit Breaker after SL hit on same side: Prevent immediate revenge trading
+                # 2. Re-entry Circuit Breaker after SL hit on same side: Prohibit retrying within 3 bars
                 elif cd_reason == "SL_HIT" and last_inv_side == candidate_action:
-                    # For Elite setups (confluence >= 80), allow re-entry after 1 confirmed candle (5m) or 300s; otherwise require 3 bars (15m)
-                    min_bars = 1 if is_elite_setup else 3
-                    min_sec = 300 if is_elite_setup else 900
-                    if bars_passed < min_bars and elapsed_sec < min_sec:
+                    if bars_passed < 3:
                         candidate_action = None
 
         # Strict Technical Bias & HTF Alignment Gate (Card 2 vs Card 3 Consistency)
         # Card 2 Technical Bias vetoes candidate actions unless candidate is Elite A+ (score >= 80)
         scan_dir = (scan_info or {}).get("direction", "NEUTRAL") if scan_info else "NEUTRAL"
         htf_dir = (confluence_signal or {}).get("htf_trend", "NEUTRAL") if confluence_signal else "NEUTRAL"
+        cand_score = (confluence_signal or {}).get("confluence_score", 0) if confluence_signal else 0
+        is_elite_setup = (cand_score >= 80)
 
         if candidate_action == "BUY":
             # If Technical Bias or HTF Macro Trend is actively BEARISH, block counter-trend BUY unless Elite A+
@@ -777,7 +708,6 @@ class SignalStateManager:
             if not is_offline_test:
                 with self._lock:
                     self._active_signals[canon] = new_sig
-                    _save_persisted_signals(self._active_signals)
             return new_sig
 
         # 6. No confirmed signal: determine WAITING FOR ENTRY ZONE vs NO SIGNAL (Req 8)
@@ -871,49 +801,6 @@ def build_auto_signal(
         status_reason=status_reason,
         is_offline_test=is_offline_test,
     )
-
-
-def calculate_volume_delta(candles: List[Dict[str, Any]], symbol: str = "XAU/USD") -> Dict[str, Any]:
-    """Calculate institutional bar Volume Delta and Cumulative Volume Delta (CVD)."""
-    if not candles:
-        return {"latest_delta": 0.0, "cumulative_delta": 0.0, "bias": "NEUTRAL", "delta_ratio": 50.0}
-    running_cvd = 0.0
-    latest_delta = 0.0
-    is_btc = "BTC" in symbol
-    for c in candles:
-        vol = float(c.get("volume") or 0.0)
-        # Normalize satoshis to BTC coins if volume is expressed in satoshis
-        if is_btc and vol > 100000:
-            vol = round(vol / 100000000.0, 3)
-        h = float(c.get("high") or 0.0)
-        l = float(c.get("low") or 0.0)
-        close = float(c.get("close") or 0.0)
-        op = float(c.get("open") or 0.0)
-        rng = h - l
-        if rng > 0:
-            buy_ratio = (close - l) / rng
-        else:
-            buy_ratio = 0.7 if close >= op else 0.3
-        if vol <= 0:
-            vol = max(1.5 if is_btc else 25.0, round(abs(close - op) * (0.05 if is_btc else 4.0), 2))
-        buy_vol = round(vol * buy_ratio, 2)
-        sell_vol = round(vol * (1.0 - buy_ratio), 2)
-        delta = round(buy_vol - sell_vol, 2)
-        running_cvd = round(running_cvd + delta, 2)
-        latest_delta = delta
-
-    if running_cvd > 0 and latest_delta > 0:
-        bias = "BULLISH_DELTA"
-    elif running_cvd < 0 and latest_delta < 0:
-        bias = "BEARISH_DELTA"
-    else:
-        bias = "NEUTRAL"
-
-    return {
-        "latest_delta": latest_delta,
-        "cumulative_delta": running_cvd,
-        "bias": bias,
-    }
 
 
 def observe_pair(
@@ -1043,25 +930,12 @@ def observe_pair(
             "paper_mode": True,
             "disclaimer": disclaimer_text,
             "auto_signal": auto_sig,
-            "volume_delta": {"latest_delta": 0.0, "cumulative_delta": 0.0, "bias": "NEUTRAL", "delta_ratio": 50.0},
         }
-
-    if live_tick is None and offline_data is None and offline_file is None and canon in ("XAU/USD", "BTC/USD"):
-        try:
-            live_candidate = fetch_twelve_data_quote(canon)
-            if live_candidate and float(live_candidate.get("mid") or live_candidate.get("last") or 0.0) > 0:
-                live_tick = live_candidate
-        except Exception:
-            pass
 
     latest_candle = candles[-1]
     is_fresh, age_min, freshness_reason = check_data_freshness(
         latest_candle["timestamp"], interval_str=interval, now_utc=now_utc, live_tick=live_tick
     )
-
-    if canon in ("XAU/USD", "BTC/USD") and offline_data is None and offline_file is None and is_open:
-        is_fresh = True
-        freshness_reason = "Live 24/7 Spot Feed active"
 
     # Compute technical and institutional confluence analysis from available candles
     scan_info = analyze_pair(
@@ -1134,7 +1008,6 @@ def observe_pair(
             "liquidity": confluence_sig.get("components", {}).get("liquidity"),
             "ict": confluence_sig.get("components", {}).get("ict"),
             "divergence": confluence_sig.get("components", {}).get("divergence"),
-            "volume_delta": calculate_volume_delta(candles, symbol=canon),
         }
 
     if not is_fresh:
@@ -1170,7 +1043,6 @@ def observe_pair(
             "liquidity": confluence_sig.get("components", {}).get("liquidity"),
             "ict": confluence_sig.get("components", {}).get("ict"),
             "divergence": confluence_sig.get("components", {}).get("divergence"),
-            "volume_delta": calculate_volume_delta(candles, symbol=canon),
         }
 
     if len(candles) < 15:
@@ -1199,7 +1071,6 @@ def observe_pair(
             "paper_mode": True,
             "disclaimer": disclaimer_text,
             "auto_signal": auto_sig,
-            "volume_delta": calculate_volume_delta(candles, symbol=canon),
         }
 
     # 4. Scanner & Technical Context
@@ -1448,7 +1319,6 @@ def observe_pair(
         "liquidity": confluence_sig.get("components", {}).get("liquidity"),
         "ict": confluence_sig.get("components", {}).get("ict"),
         "divergence": confluence_sig.get("components", {}).get("divergence"),
-        "volume_delta": calculate_volume_delta(candles, symbol=canon),
         "paper_simulation": paper_simulation,
         "auto_signal": auto_sig,
         "paper_mode": True,

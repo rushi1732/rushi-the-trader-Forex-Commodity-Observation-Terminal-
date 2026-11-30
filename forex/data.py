@@ -93,111 +93,19 @@ def http_get(url: str, timeout: int = 5) -> str:
 TWELVE_DATA_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "twelvedata_config.json")
 
 
-def load_env_file() -> None:
-    """Load key-value pairs from .env in project root if present into os.environ."""
-    env_paths = [
-        os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"),
-        os.path.join(os.path.dirname(__file__), ".env"),
-        os.path.abspath(".env"),
-    ]
-    for env_path in env_paths:
-        if os.path.exists(env_path):
-            try:
-                with open(env_path, "r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line or line.startswith("#") or "=" not in line:
-                            continue
-                        k, v = line.split("=", 1)
-                        k = k.strip()
-                        v = v.strip().strip("'\"")
-                        if k and k not in os.environ:
-                            os.environ[k] = v
-                break
-            except Exception:
-                pass
-
-
 def load_twelve_data_config() -> Dict[str, Any]:
-    """Load Twelve Data API configuration from disk or environment."""
-    load_env_file()
-    gold_k = os.environ.get("GOLD_API_KEY") or os.environ.get("TWELVEDATA_API_KEY_GOLD") or "73345dbfbdc94360af524b86732676d2"
-    btc_k = os.environ.get("BTC_API_KEY") or os.environ.get("TWELVEDATA_API_KEY_BTC") or "e9f0cd599a244d6993f735758958bc82"
-    base_cfg = {
-        "gold_api_key": gold_k,
-        "btc_api_key": btc_k,
-        "api_key": gold_k,
-        "enabled": True,
-        "provider": "twelvedata",
-    }
+    """Load Twelve Data API configuration from disk."""
     if os.path.exists(TWELVE_DATA_CONFIG_PATH):
         try:
             with open(TWELVE_DATA_CONFIG_PATH, "r", encoding="utf-8") as f:
-                saved = json.load(f)
-                base_cfg.update(saved)
-                if not base_cfg.get("gold_api_key"):
-                    base_cfg["gold_api_key"] = gold_k
-                if not base_cfg.get("btc_api_key"):
-                    base_cfg["btc_api_key"] = btc_k
-                if not base_cfg.get("api_key"):
-                    base_cfg["api_key"] = base_cfg["gold_api_key"]
-                return base_cfg
+                return json.load(f)
         except Exception:
             pass
-    return base_cfg
-
-
-def get_api_key_for_symbol(symbol: str) -> str:
-    """
-    Return asset-specific Twelve Data API key:
-    GOLD_API_KEY for Gold (XAU/USD).
-    BTC_API_KEY for Bitcoin (BTC/USD).
-    Ensures Gold and BTC requests never mix or reuse the same key.
-    """
-    load_env_file()
-    canon = normalize_symbol(symbol)
-    cfg = load_twelve_data_config()
-    if "BTC" in canon:
-        return (
-            os.environ.get("BTC_API_KEY")
-            or os.environ.get("TWELVEDATA_API_KEY_BTC")
-            or cfg.get("btc_api_key")
-            or "e9f0cd599a244d6993f735758958bc82"
-        )
-    return (
-        os.environ.get("GOLD_API_KEY")
-        or os.environ.get("TWELVEDATA_API_KEY_GOLD")
-        or cfg.get("gold_api_key")
-        or "73345dbfbdc94360af524b86732676d2"
-    )
+    return {"api_key": "73345dbfbdc94360af524b86732676d2", "enabled": True, "provider": "twelvedata"}
 
 
 _TD_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _TD_CHART_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_TD_RATE_LIMITED_UNTIL: Dict[str, float] = {}
-
-
-def load_cached_quote(canon: str) -> Optional[Dict[str, Any]]:
-    clean_sym = canon.replace("/", "_")
-    p = os.path.join(FALLBACK_CHART_CACHE_DIR, f"quote_{clean_sym}.json")
-    if os.path.exists(p):
-        try:
-            with open(p, "r", encoding="utf-8") as fh:
-                return json.load(fh)
-        except Exception:
-            pass
-    return None
-
-
-def save_cached_quote(canon: str, quote: Dict[str, Any]) -> None:
-    try:
-        os.makedirs(FALLBACK_CHART_CACHE_DIR, exist_ok=True)
-        clean_sym = canon.replace("/", "_")
-        p = os.path.join(FALLBACK_CHART_CACHE_DIR, f"quote_{clean_sym}.json")
-        with open(p, "w", encoding="utf-8") as fh:
-            json.dump(quote, fh)
-    except Exception:
-        pass
 
 
 def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) -> Optional[Dict[str, Any]]:
@@ -205,85 +113,55 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
     canon = normalize_symbol(symbol)
     now_t = time.time()
     
-    # Check rate limit cooldown if recently hit 429
+    # Check fresh in-memory quote cache (15s validity to prevent 429 rate limit)
     cached = _TD_QUOTE_CACHE.get(canon)
-    if not cached:
-        disk_q = load_cached_quote(canon)
-        if disk_q:
-            cached = (disk_q.get("received_at", now_t), disk_q)
-            _TD_QUOTE_CACHE[canon] = cached
-
-    if now_t < _TD_RATE_LIMITED_UNTIL.get(canon, 0.0):
-        return dict(cached[1]) if cached else load_cached_quote(canon)
-
-    # Check fresh in-memory quote cache (8.5s validity strictly complies with Twelve Data 8 req/min plan limit)
-    if cached and (now_t - cached[0] < 8.5):
+    if cached and (now_t - cached[0] < 15):
         return dict(cached[1])
 
-    keys_to_try = [api_key] if api_key else []
-    if not keys_to_try:
-        prim_k = get_api_key_for_symbol(canon)
-        if prim_k:
-            keys_to_try.append(prim_k)
-        alt_k = get_api_key_for_symbol("BTC/USD" if "XAU" in canon else "XAU/USD")
-        if alt_k and alt_k not in keys_to_try:
-            keys_to_try.append(alt_k)
+    if not api_key:
+        cfg = load_twelve_data_config()
+        api_key = cfg.get("api_key", "73345dbfbdc94360af524b86732676d2")
+    if not api_key:
+        return dict(cached[1]) if cached else None
 
-    if not keys_to_try:
-        return dict(cached[1]) if cached else load_cached_quote(canon)
+    try:
+        url = f"https://api.twelvedata.com/quote?symbol={canon}&apikey={api_key}"
+        raw = http_get(url, timeout=timeout)
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("status") == "error":
+            return dict(cached[1]) if cached else None
+        last_price = float(data.get("close") or data.get("price") or 0.0)
+        bid = float(data.get("bid") or last_price)
+        ask = float(data.get("ask") or last_price)
+        if bid <= 0 or ask <= 0:
+            bid = last_price
+            ask = last_price
+        mid = (bid + ask) / 2.0 if (bid > 0 and ask > 0) else last_price
 
-    for candidate_key in keys_to_try:
-        try:
-            # Use low-overhead /price endpoint for lightning-fast sub-second latency
-            url = f"https://api.twelvedata.com/price?symbol={canon}&apikey={candidate_key}"
-            raw = http_get(url, timeout=timeout)
-            data = json.loads(raw)
-            if not isinstance(data, dict) or data.get("status") == "error" or data.get("code") == 429:
-                continue
+        is_gold = "XAU" in canon
+        is_btc = "BTC" in canon
+        pip_unit = 0.10 if is_gold else (1.0 if is_btc else (0.01 if "JPY" in canon else 0.0001))
+        spread_pips = round(max(0.0, ask - bid) / pip_unit, 2)
 
-            last_price = float(data.get("price") or data.get("close") or 0.0)
-            if last_price <= 0.0:
-                continue
-
-            bid = float(data.get("bid") or last_price)
-            ask = float(data.get("ask") or last_price)
-            if bid <= 0 or ask <= 0:
-                bid = last_price
-                ask = last_price
-            mid = (bid + ask) / 2.0 if (bid > 0 and ask > 0) else last_price
-
-            is_gold = "XAU" in canon
-            is_btc = "BTC" in canon
-            pip_unit = 0.10 if is_gold else (1.0 if is_btc else (0.01 if "JPY" in canon else 0.0001))
-            spread_pips = round(max(0.0, ask - bid) / pip_unit, 2)
-
-            res = {
-                "symbol": canon,
-                "feed": "Twelve Data Real-Time (Retail Spot Feed)",
-                "bid": bid,
-                "ask": ask,
-                "mid": mid,
-                "last": last_price,
-                "spread_pips": spread_pips,
-                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                "timestamp": int(time.time()),
-                "received_at": now_t,
-                "is_live_24_7": is_gold or is_btc,
-            }
-            _TD_QUOTE_CACHE[canon] = (now_t, res)
-            save_cached_quote(canon, res)
-            return res
-        except Exception:
-            continue
-
-    # If all candidate keys hit 429 or network failed, apply 15s cooldown
-    _TD_RATE_LIMITED_UNTIL[canon] = now_t + 15.0
-    if cached:
-        return dict(cached[1])
-    disk_fallback = load_cached_quote(canon)
-    if disk_fallback:
-        return disk_fallback
-    return None
+        res = {
+            "symbol": canon,
+            "feed": "Twelve Data Real-Time (Retail Spot Feed)",
+            "bid": bid,
+            "ask": ask,
+            "mid": mid,
+            "last": last_price,
+            "spread_pips": spread_pips,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "timestamp": int(time.time()),
+            "is_live_24_7": is_gold or is_btc,
+        }
+        _TD_QUOTE_CACHE[canon] = (now_t, res)
+        return res
+    except Exception:
+        # On 429 or network failure, return cached quote if available
+        if cached:
+            return dict(cached[1])
+        return None
 
 
 FALLBACK_CHART_CACHE_DIR = os.path.join(os.path.dirname(__file__), "state", "chart_cache")
@@ -332,63 +210,20 @@ def fetch_chart(
                 with open(cache_path, "r", encoding="utf-8") as fh:
                     return parse_yahoo_chart(json.load(fh), canon)
 
-    # 3b. Real-Time Twelve Data Feed for Gold and BTC (strictly exclusive, no old sources or silent fallback)
-    if offline_data is None and offline_file is None and canon in ("XAU/USD", "BTC/USD"):
-        asset_key = get_api_key_for_symbol(canon)
-        try:
-            td_chart = fetch_twelve_data_chart(
-                symbol=canon,
-                interval=interval,
-                api_key=asset_key,
-            )
-            if td_chart and td_chart.get("candles_count", 0) >= 15:
-                return td_chart
-        except Exception as e:
-            cache_key = f"{canon}_{interval}"
-            cached = _TD_CHART_CACHE.get(cache_key)
-            if cached and cached[1].get("candles_count", 0) >= 15:
-                return dict(cached[1])
-            # Check persistent disk cache before failing
-            clean_sym = canon.replace("/", "_")
-            fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
-            if os.path.exists(fallback_file):
-                try:
-                    with open(fallback_file, "r", encoding="utf-8") as fh:
-                        disk_chart = json.load(fh)
-                    if disk_chart.get("candles") and len(disk_chart["candles"]) >= 15:
-                        disk_chart["source"] = f"Twelve Data (Cached Spot Feed - {'Gold' if 'XAU' in canon else 'Bitcoin'})"
-                        _TD_CHART_CACHE[cache_key] = (time.time(), disk_chart)
-                        return disk_chart
-                except Exception:
-                    pass
-            raise RuntimeError(
-                f"Twelve Data feed for {canon} failed: {e}. "
-                f"Dedicated key: {asset_key[:4]}...{asset_key[-4:] if len(asset_key) > 8 else ''}. "
-                "Silent fallback to old data providers is strictly disabled."
-            )
-
-        cache_key = f"{canon}_{interval}"
-        cached = _TD_CHART_CACHE.get(cache_key)
-        if cached and cached[1].get("candles_count", 0) >= 15:
-            return dict(cached[1])
-        # Check persistent disk cache before failing
-        clean_sym = canon.replace("/", "_")
-        fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
-        if os.path.exists(fallback_file):
+    # 3b. Real-Time Twelve Data Feed (if enabled in twelvedata_config.json)
+    if offline_data is None and offline_file is None:
+        cfg = load_twelve_data_config()
+        if cfg.get("enabled") and cfg.get("api_key"):
             try:
-                with open(fallback_file, "r", encoding="utf-8") as fh:
-                    disk_chart = json.load(fh)
-                if disk_chart.get("candles") and len(disk_chart["candles"]) >= 15:
-                    disk_chart["source"] = f"Twelve Data (Cached Spot Feed - {'Gold' if 'XAU' in canon else 'Bitcoin'})"
-                    _TD_CHART_CACHE[cache_key] = (time.time(), disk_chart)
-                    return disk_chart
+                td_chart = fetch_twelve_data_chart(
+                    symbol=canon,
+                    interval=interval,
+                    api_key=cfg["api_key"],
+                )
+                if td_chart and td_chart.get("candles_count", 0) >= 30:
+                    return td_chart
             except Exception:
                 pass
-        raise RuntimeError(
-            f"Twelve Data returned no candles for {canon}. "
-            f"Dedicated key: {asset_key[:4]}...{asset_key[-4:] if len(asset_key) > 8 else ''}. "
-            "Silent fallback to old data providers is strictly disabled."
-        )
 
     # 4. Live network fetch with query2 -> query1 fallback & retry
     endpoints = [
@@ -613,34 +448,13 @@ def fetch_twelve_data_chart(
     cache_key = f"{canon}_{interval}"
     now_t = time.time()
     cached = _TD_CHART_CACHE.get(cache_key)
-    clean_sym = canon.replace("/", "_")
-    fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
-
-    if not cached and os.path.exists(fallback_file):
-        try:
-            mtime = os.path.getmtime(fallback_file)
-            if now_t - mtime < 180:
-                with open(fallback_file, "r", encoding="utf-8") as fh:
-                    disk_chart = json.load(fh)
-                if disk_chart.get("candles") and len(disk_chart["candles"]) >= 15:
-                    _TD_CHART_CACHE[cache_key] = (mtime, disk_chart)
-                    return disk_chart
-        except Exception:
-            pass
-
-    if cached and (now_t - cached[0] < 180):
+    if cached and (now_t - cached[0] < 90):
         return dict(cached[1])
 
-    keys_to_try = [api_key] if api_key else []
-    if not keys_to_try:
-        prim_k = get_api_key_for_symbol(canon)
-        if prim_k:
-            keys_to_try.append(prim_k)
-        alt_k = get_api_key_for_symbol("BTC/USD" if "XAU" in canon else "XAU/USD")
-        if alt_k and alt_k not in keys_to_try:
-            keys_to_try.append(alt_k)
-
-    if not keys_to_try:
+    if not api_key:
+        cfg = load_twelve_data_config()
+        api_key = cfg.get("api_key", "73345dbfbdc94360af524b86732676d2")
+    if not api_key:
         if cached:
             return dict(cached[1])
         raise ValueError("Twelve Data API key is required.")
@@ -659,45 +473,22 @@ def fetch_twelve_data_chart(
     elif interval in ("1d", "1day"):
         td_interval = "1day"
 
-    last_err = None
-    for candidate_key in keys_to_try:
-        url = f"https://api.twelvedata.com/time_series?symbol={canon}&interval={td_interval}&outputsize=80&apikey={candidate_key}"
-        try:
-            raw_text = http_get(url)
-            data = json.loads(raw_text)
-            if data.get("status") == "error" or data.get("code") == 429:
-                continue
-            chart = parse_twelve_data_chart(data, canon, interval)
-            if chart.get("candles_count", 0) >= 15:
-                _TD_CHART_CACHE[cache_key] = (now_t, chart)
-                try:
-                    os.makedirs(FALLBACK_CHART_CACHE_DIR, exist_ok=True)
-                    clean_sym = canon.replace("/", "_")
-                    fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
-                    with open(fallback_file, "w", encoding="utf-8") as fh:
-                        json.dump(chart, fh)
-                except Exception:
-                    pass
-                return chart
-        except Exception as e:
-            last_err = e
-            continue
-
+    url = f"https://api.twelvedata.com/time_series?symbol={canon}&interval={td_interval}&outputsize=80&apikey={api_key}"
+    try:
+        raw_text = http_get(url)
+        data = json.loads(raw_text)
+        chart = parse_twelve_data_chart(data, canon, interval)
+        if chart.get("candles_count", 0) >= 30:
+            _TD_CHART_CACHE[cache_key] = (now_t, chart)
+            return chart
+    except Exception:
+        # On 429 or network error, return cached chart if available
+        if cached:
+            return dict(cached[1])
+        raise
     if cached:
         return dict(cached[1])
-    if os.path.exists(fallback_file):
-        try:
-            with open(fallback_file, "r", encoding="utf-8") as fh:
-                disk_chart = json.load(fh)
-            if disk_chart.get("candles") and len(disk_chart["candles"]) >= 15:
-                disk_chart["source"] = f"Twelve Data (Cached Spot Feed - {'Gold' if 'XAU' in canon else 'Bitcoin'})"
-                _TD_CHART_CACHE[cache_key] = (now_t, disk_chart)
-                return disk_chart
-        except Exception:
-            pass
-    if last_err:
-        raise last_err
-    raise RuntimeError(f"Failed to fetch Twelve Data chart for {canon}")
+    return parse_twelve_data_chart(data, canon, interval)
 
 
 def aggregate_5m_to_15m(candles_5m: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

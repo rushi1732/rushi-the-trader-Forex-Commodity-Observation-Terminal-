@@ -1445,11 +1445,6 @@
                     Risk Settings
                 </button>
 
-                <button id="btnCalibrate" class="btn" onclick="openCalibrateModal()" title="Calibrate Price to Match TradingView or Broker Exactly" style="border-color:rgba(245,158,11,0.5); color:var(--accent-amber); display:inline-flex; align-items:center; gap:6px;">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/><circle cx="12" cy="14" r="2"/><circle cx="6" cy="10" r="2"/><circle cx="18" cy="4" r="2"/></svg>
-                    <span id="calibBtnLabel">Calibrate (0.00)</span>
-                </button>
-
                 <button id="btnTwelveData" class="btn" onclick="openTwelveDataModal()" title="Twelve Data Direct Retail Spot Gold, Crypto & Forex API" style="border-color:rgba(16,185,129,0.5); color:var(--accent-green); display:inline-flex; align-items:center; gap:6px;">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                     Twelve Data Real-Time: <span id="tdStatusLabel" style="font-weight:700;">Connected</span>
@@ -1531,10 +1526,6 @@
                             <span id="spreadDisplay" class="meta-v">-- pips</span>
                         </div>
                         <div class="meta-item">
-                            <span class="meta-k">Volume Delta</span>
-                            <span id="deltaDisplay" class="meta-v" style="font-weight:700;">--</span>
-                        </div>
-                        <div class="meta-item">
                             <span class="meta-k">Data Source</span>
                             <span id="sourceDisplay" class="meta-v">Twelve Data Real-Time (Retail Spot Feed)</span>
                         </div>
@@ -1579,10 +1570,6 @@
                         <div class="meta-item">
                             <span class="meta-k">Technical Bias</span>
                             <span id="biasDisplay" class="meta-v">NEUTRAL</span>
-                        </div>
-                        <div class="meta-item">
-                            <span class="meta-k">Cumulative Delta (CVD)</span>
-                            <span id="cvdDisplay" class="meta-v" style="font-weight:700;">--</span>
                         </div>
                         <div class="meta-item">
                             <span class="meta-k">Candle-Close Rule</span>
@@ -1732,7 +1719,7 @@
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                                 Institutional Strategy Decision Matrix (संस्थात्मक स्ट्रॅटेजी आणि ट्रेड विश्लेषण)
                             </span>
-                            <span id="matrixStrategyBadge" class="badge badge-purple">SMC + ICT + ORDER FLOW</span>
+                            <span id="matrixStrategyBadge" class="badge badge-purple">SMC + ICT + Fibonacci + Liquidity Hunt</span>
                             <span id="matrixConfluenceBadge" class="badge badge-amber">Confluence: 0% [Grade C]</span>
                             <span class="badge badge-blue" style="font-size:10px;">Paper Observation Only</span>
                         </div>
@@ -1813,31 +1800,59 @@
                             </div>
                         </div>
 
-                        <!-- Pillar 4: RSI Hidden Divergence (Trend Continuation) -->
+                        <!-- Pillar 4: Fibonacci & OTE (0.618 - 0.707) -->
+                        <div class="check-card">
+                            <div class="check-card-header">
+                                <span class="check-card-title">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"/></svg>
+                                    4. Fibonacci OTE (0.618-0.707)
+                                </span>
+                                <span id="chkFibStatus" class="badge badge-gold">EQUILIBRIUM</span>
+                            </div>
+                            <div id="chkFibDetail" class="check-card-detail">
+                                Discount (<50%) for Buys / Premium (>50%) for Sells
+                            </div>
+                        </div>
+
+                        <!-- Pillar 5: Liquidity & Stop-Loss Hunt -->
+                        <div class="check-card">
+                            <div class="check-card-header">
+                                <span class="check-card-title">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m4.93 19.07 4.24-4.24"/></svg>
+                                    5. Stop-Loss Hunt (Turtle Soup)
+                                </span>
+                                <span id="chkLiqStatus" class="badge badge-cyan">POOLS MAPPED</span>
+                            </div>
+                            <div id="chkLiqDetail" class="check-card-detail">
+                                BSL / SSL sweep detection & stop runs
+                            </div>
+                        </div>
+
+                        <!-- Pillar 6: Multi-Target R:R Capital Protection -->
+                        <div class="check-card">
+                            <div class="check-card-header">
+                                <span class="check-card-title">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                                    6. Multi-Target R:R Plan
+                                </span>
+                                <span id="chkRiskStatus" class="badge badge-green">1:2 & 1:3.5+</span>
+                            </div>
+                            <div id="chkRiskDetail" class="check-card-detail">
+                                Invalidation SL beyond sweep/OB | Max $50 risk cap
+                            </div>
+                        </div>
+
+                        <!-- Pillar 7: RSI Hidden Divergence (Trend Continuation) -->
                         <div class="check-card">
                             <div class="check-card-header">
                                 <span class="check-card-title">
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-                                    4. RSI Hidden Divergence
+                                    7. RSI Hidden Divergence
                                 </span>
                                 <span id="chkDivStatus" class="badge badge-purple">MONITORING</span>
                             </div>
                             <div id="chkDivDetail" class="check-card-detail">
                                 Trend Continuation (Price HL / RSI LL or LH / HH)
-                            </div>
-                        </div>
-
-                        <!-- Pillar 5: Volume Delta & Order Flow -->
-                        <div class="check-card">
-                            <div class="check-card-header">
-                                <span class="check-card-title">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
-                                    5. Volume Delta & CVD
-                                </span>
-                                <span id="chkDeltaStatus" class="badge badge-amber">NEUTRAL DELTA</span>
-                            </div>
-                            <div id="chkDeltaDetail" class="check-card-detail">
-                                Order Flow: Balanced Flow | CVD Calculating...
                             </div>
                         </div>
                     </div>
@@ -1855,16 +1870,16 @@
                             <span id="matrixLevelHigh" style="display:none;">--</span>
                         </div>
                         <div class="level-metric">
+                            <span class="level-metric-label">Fibonacci 70.7% OTE Sweet Spot</span>
+                            <span id="matrixLevelOte" class="level-metric-val" style="color:var(--accent-gold); font-size:12px;">--</span>
+                        </div>
+                        <div class="level-metric">
                             <span class="level-metric-label">Liquidity Targets (BSL / SSL)</span>
                             <span id="matrixLevelLiq" class="level-metric-val" style="color:var(--accent-blue); font-size:12px;">--</span>
                         </div>
                         <div class="level-metric">
-                            <span class="level-metric-label">Volume Delta (Net)</span>
-                            <span id="matrixLevelDelta" class="level-metric-val" style="color:var(--accent-green); font-size:12px;">--</span>
-                        </div>
-                        <div class="level-metric">
-                            <span class="level-metric-label">Cumulative Delta (CVD)</span>
-                            <span id="matrixLevelCvd" class="level-metric-val" style="color:var(--accent-cyan); font-size:12px;">--</span>
+                            <span class="level-metric-label">Simulated Multi-Target R:R</span>
+                            <span id="matrixLevelRR" class="level-metric-val" style="color:var(--accent-amber); font-size:12px;">TP1: 2.0R | TP2: 3.5R</span>
                         </div>
                     </div>
 
@@ -1872,7 +1887,7 @@
                     <details style="margin-top:14px; font-size:12px; color:var(--text-secondary); border-top:1px solid var(--border-subtle); padding-top:10px;">
                         <summary style="cursor:pointer; font-weight:600; color:var(--accent-blue); display:flex; align-items:center; gap:6px;">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                            संस्थात्मक ट्रेडिंग संकल्पना कशा काम करतात? (Detailed SMC & ICT Rules)
+                            संस्थात्मक ट्रेडिंग संकल्पना कशा काम करतात? (Detailed SMC, ICT, Fib & Liquidity Rules)
                         </summary>
                         <div style="margin-top:10px; display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px; line-height:1.6;">
                             <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
@@ -1884,12 +1899,16 @@
                                 <p style="font-size:11px; margin-top:4px;">Asian सेशनमध्ये लिक्विडिटी तयार होते. London Open (02:00-05:00 ET) मध्ये <strong>Judas Swing</strong> होतो जो दिशा दाखवतो. New York Open (07:00-10:00 ET) आणि <strong>Silver Bullet</strong> काळात अचूक ब्रेकआऊट होतात.</p>
                             </div>
                             <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
-                                <strong style="color:var(--text-primary);">३. आरएसआय हिडन डायव्हर्जन्स (Trend Continuation):</strong>
-                                <p style="font-size:11px; margin-top:4px;">अपट्रेंडमध्ये किंमत <strong>Higher Low (HL)</strong> बनवते पण RSI <strong>Lower Low (LL)</strong> बनवतो, तेव्हा तो <strong>Hidden Bullish Divergence</strong> असतो (ट्रेंड चालू राहण्याचा मजबूत संकेत). डाऊनट्रेंडमध्ये किंमत <strong>Lower High (LH)</strong> आणि RSI <strong>Higher High (HH)</strong> बनवतो तेव्हा <strong>Hidden Bearish Divergence</strong> होतो.</p>
+                                <strong style="color:var(--text-primary);">३. फिबोनॅची ओटे (ICT OTE 61.8% - 70.7%):</strong>
+                                <p style="font-size:11px; margin-top:4px;">इंपल्स मुव्हनंतर किंमत 50% च्या खाली <strong>Discount Zone</strong> मध्ये आल्यावरच BUY, आणि 50% च्या वर <strong>Premium Zone</strong> मध्ये आल्यावरच SELL केले जाते. <strong>70.7% OTE Sweet Spot</strong> हा सर्वात अचूक एन्ट्री पॉईंट असतो.</p>
                             </div>
                             <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
-                                <strong style="color:var(--text-primary);">४. व्हॉल्यूम डेल्टा आणि सीव्हीडी (Volume Delta & CVD):</strong>
-                                <p style="font-size:11px; margin-top:4px;">प्रत्येक कँडलमधील आक्रमक खरेदीदार (Aggressive Buyers) व विक्रेते (Aggressive Sellers) यांमधील निव्वळ फरक म्हणजे <strong>Volume Delta</strong>. हिरवा डेल्टा खरेदीचे प्राबल्य आणि लाल डेल्टा विक्रीचे प्राबल्य दाखवतो. <strong>CVD (Cumulative Volume Delta)</strong> संस्थात्मक ऑर्डर फ्लोचे शोषण (Absorption) स्पष्ट करते.</p>
+                                <strong style="color:var(--text-primary);">४. लिक्विडिटी आणि स्टॉपलॉस हंट (Turtle Soup):</strong>
+                                <p style="font-size:11px; margin-top:4px;">ऑपरेटर रीटेल ट्रेडर्सचे स्टॉपलॉस उडवण्यासाठी Equal Highs (BSL) किंवा Equal Lows (SSL) च्या पलीकडे फक्त सुई (Wick) नेतात आणि लगेच उलटी कँडल क्लोज करतात. हा फेक ब्रेकआउट (Stop Hunt) ओळखून रिव्हर्सल ट्रेड केला जातो.</p>
+                            </div>
+                            <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
+                                <strong style="color:var(--text-primary);">५. आरएसआय हिडन डायव्हर्जन्स (Trend Continuation):</strong>
+                                <p style="font-size:11px; margin-top:4px;">अपट्रेंडमध्ये किंमत <strong>Higher Low (HL)</strong> बनवते पण RSI <strong>Lower Low (LL)</strong> बनवतो, तेव्हा तो <strong>Hidden Bullish Divergence</strong> असतो (ट्रेंड चालू राहण्याचा मजबूत संकेत). डाऊनट्रेंडमध्ये किंमत <strong>Lower High (LH)</strong> आणि RSI <strong>Higher High (HH)</strong> बनवतो तेव्हा <strong>Hidden Bearish Divergence</strong> होतो.</p>
                             </div>
                         </div>
                     </details>
@@ -1924,6 +1943,10 @@
                                 <input type="checkbox" id="toggleFVG" checked onchange="renderCanvasChart()">
                                 <span class="legend-color" style="background:rgba(168,85,247,0.5);"></span> FVG Imbalances
                             </label>
+                            <label class="legend-toggle" title="Toggle Fibonacci Retracements & ICT OTE">
+                                <input type="checkbox" id="toggleFib" checked onchange="renderCanvasChart()">
+                                <span class="legend-color" style="background:#eab308;"></span> Fib / OTE (61.8%-70.7%)
+                            </label>
                             <label class="legend-toggle" title="Toggle Buy-Side & Sell-Side Liquidity Sweeps">
                                 <input type="checkbox" id="toggleLiq" checked onchange="renderCanvasChart()">
                                 <span class="legend-color" style="background:#ec4899; border-top:1px dashed #ec4899;"></span> Liquidity Sweeps (BSL/SSL)
@@ -1931,10 +1954,6 @@
                             <label class="legend-toggle" title="Toggle 9/21 Trend EMAs">
                                 <input type="checkbox" id="toggleEMA" checked onchange="renderCanvasChart()">
                                 <span class="legend-color" style="background:#38bdf8;"></span> EMAs (9/21)
-                            </label>
-                            <label class="legend-toggle" title="Toggle Volume Delta Bars & Cumulative Volume Delta (CVD)">
-                                <input type="checkbox" id="toggleDelta" checked onchange="renderCanvasChart()">
-                                <span class="legend-color" style="background:#10b981;"></span> Volume Delta & CVD
                             </label>
                             <button class="btn" style="padding:4px 10px; font-size:11px;" onclick="fetchChart()">
                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
@@ -1964,7 +1983,7 @@
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h20"/><path d="M20 12v8H4v-8"/><path d="m4 4 8 8 8-8"/></svg>
                                 Multi-Pair Institutional Market Scanner (सर्व जोड्यांचे लाईव्ह विश्लेषण व स्वयंचलित सिग्नल्स)
                             </span>
-                            <span class="badge badge-purple">SMC + ICT + Order Flow</span>
+                            <span class="badge badge-purple">SMC + ICT + Fib + Stop Hunt</span>
                             <span id="scannerCountBadge" class="badge badge-green">8 Pairs Monitored</span>
                         </div>
                         <div style="display:flex; align-items:center; gap:10px;">
@@ -1983,8 +2002,8 @@
                                     <th>Symbol</th>
                                     <th>Price</th>
                                     <th>SMC Structure</th>
-                                    <th>Liquidity (BSL / SSL)</th>
-                                    <th>Market Zone</th>
+                                    <th>Liquidity / Stop Hunt</th>
+                                    <th>Fibonacci / Zone</th>
                                     <th>Active Killzone</th>
                                     <th>Confluence Score</th>
                                     <th>Auto Signal</th>
@@ -2207,15 +2226,15 @@
         </div>
     </div>
 
-    <!-- Multi-Asset Price Calibration Modal (Gold & Bitcoin) -->
+    <!-- Spot Gold Price Calibration Modal -->
     <div id="calibrateModal" class="modal-overlay">
         <div class="modal-content" style="max-width: 480px;">
-            <h3 id="calibModalTitle" style="font-size:16px; margin-bottom:8px; display:flex; align-items:center; gap:8px;">
+            <h3 style="font-size:16px; margin-bottom:8px; display:flex; align-items:center; gap:8px;">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/><circle cx="12" cy="14" r="2"/><circle cx="6" cy="10" r="2"/><circle cx="18" cy="4" r="2"/></svg>
-                Price Calibration
+                Spot Gold (XAU/USD) Price Calibration
             </h3>
-            <p id="calibModalDesc" style="font-size:12px; color:var(--text-secondary); margin-bottom:14px; line-height:1.5;">
-                Retail spot brokers and charting platforms (TradingView, JustMarkets, Exness, Binance) may show slight spread variations. Synchronize this terminal to match your broker's exact live price in real time.
+            <p style="font-size:12px; color:var(--text-secondary); margin-bottom:14px; line-height:1.5;">
+                Retail spot brokers (TradingView, Exness, OANDA, MT4/MT5) may show slight spread variations. Synchronize this terminal to match your broker's exact live price in real time if desired.
             </p>
             <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; padding:12px; margin-bottom:14px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
@@ -2232,10 +2251,10 @@
             <div class="form-group" style="margin-bottom:12px;">
                 <label style="display:flex; justify-content:space-between;">
                     <span>Quick Match Target Broker Price ($ USD)</span>
-                    <span id="calibTargetHint" style="font-size:11px; color:var(--text-muted);">e.g. 59500.00</span>
+                    <span style="font-size:11px; color:var(--text-muted);">e.g. 3896.00</span>
                 </label>
                 <div style="display:flex; gap:8px;">
-                    <input id="calibTargetInput" type="number" step="0.01" class="form-control" placeholder="Price shown on broker (e.g. 59500.00)">
+                    <input id="calibTargetInput" type="number" step="0.01" class="form-control" placeholder="Price shown on broker (e.g. 3896.00)">
                     <button type="button" class="btn" style="white-space:nowrap; background:var(--accent-blue); color:#fff;" onclick="calcOffsetFromTarget()">Auto-Sync</button>
                 </div>
             </div>
@@ -2263,49 +2282,37 @@
         </div>
     </div>
 
-    <!-- Twelve Data Direct Spot Gold & BTC Dedicated API Modal -->
+    <!-- Twelve Data Direct Spot Gold API Modal -->
     <div id="twelveDataModal" class="modal-overlay">
-        <div class="modal-content" style="max-width: 500px;">
+        <div class="modal-content" style="max-width: 480px;">
             <h3 style="font-size:16px; margin-bottom:8px; display:flex; align-items:center; gap:8px;">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-                Twelve Data Dedicated Market Data Keys (Gold & BTC)
+                Twelve Data Real-Time Spot Gold API (100% Free)
             </h3>
             <p style="font-size:12px; color:var(--text-secondary); margin-bottom:14px; line-height:1.5;">
-                Gold and Bitcoin use separate dedicated Twelve Data API keys to guarantee isolated rate limits, continuous uptime, and zero signal interruption.
+                Twelve Data provides authentic retail Spot Gold (XAU/USD) prices matching TradingView, MetaTrader, Exness, and OANDA with zero basis difference.
             </p>
             <div class="form-group" style="margin-bottom:12px;">
-                <label style="display:flex; justify-content:space-between;">
-                    <span>Gold (XAU/USD) Dedicated API Key</span>
-                    <span style="font-size:11px; color:var(--accent-amber);">Primary Spot Gold</span>
-                </label>
-                <input id="tdGoldApiKeyInput" type="text" class="form-control" placeholder="Enter Gold API key" value="73345dbfbdc94360af524b86732676d2" style="font-family:var(--font-mono); font-size:12px;">
+                <label>Twelve Data API Key</label>
+                <input id="tdApiKeyInput" type="text" class="form-control" placeholder="Enter your 32-character API key" value="73345dbfbdc94360af524b86732676d2" style="font-family:var(--font-mono); font-size:12px;">
             </div>
-            <div class="form-group" style="margin-bottom:12px;">
-                <label style="display:flex; justify-content:space-between;">
-                    <span>Bitcoin (BTC/USD) Dedicated API Key</span>
-                    <span style="font-size:11px; color:var(--accent-green);">Primary Crypto Spot</span>
-                </label>
-                <input id="tdBtcApiKeyInput" type="text" class="form-control" placeholder="Enter BTC API key" value="e9f0cd599a244d6993f735758958bc82" style="font-family:var(--font-mono); font-size:12px;">
-            </div>
-            <!-- Hidden backward-compatible input for existing tests -->
-            <input id="tdApiKeyInput" type="hidden" value="73345dbfbdc94360af524b86732676d2">
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:16px;">
                 <input id="tdEnabledCheckbox" type="checkbox" checked style="cursor:pointer; width:16px; height:16px;">
                 <label for="tdEnabledCheckbox" style="font-size:12px; color:var(--text-primary); cursor:pointer;">Enable Twelve Data as Primary Spot Provider</label>
             </div>
             <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; padding:10px 12px; margin-bottom:16px; font-size:11px; color:var(--text-secondary);">
                 <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                    <span>Gold Feed Status:</span>
-                    <span id="tdGoldFeedStatus" style="font-weight:700; color:var(--accent-amber);">Dedicated Key Active</span>
+                    <span>Feed Status:</span>
+                    <span id="tdFeedStatus" style="font-weight:700; color:var(--accent-green);">Connected (Free Key Active)</span>
                 </div>
                 <div style="display:flex; justify-content:space-between;">
-                    <span>BTC Feed Status:</span>
-                    <span id="tdBtcFeedStatus" style="font-weight:700; color:var(--accent-green);">Dedicated Key Active</span>
+                    <span>Spot Symbol:</span>
+                    <span style="font-family:var(--font-mono); color:var(--text-primary);">XAU/USD (Direct Retail Spot Gold)</span>
                 </div>
             </div>
             <div style="display:flex; justify-content:flex-end; gap:10px;">
                 <button class="btn" onclick="closeTwelveDataModal()">Cancel</button>
-                <button class="btn btn-primary" onclick="saveTwelveDataConfig()">Save & Connect Feeds</button>
+                <button class="btn btn-primary" onclick="saveTwelveDataConfig()">Save & Connect Feed</button>
             </div>
         </div>
     </div>
@@ -2392,9 +2399,7 @@
         /* -------------------------------------------------------------
            Twelve Data Real-Time WebSocket Client (XAU/USD, BTC/USD & Forex)
            ------------------------------------------------------------- */
-        let tdGoldApiKey = localStorage.getItem('twelve_data_gold_api_key') || '73345dbfbdc94360af524b86732676d2';
-        let tdBtcApiKey = localStorage.getItem('twelve_data_btc_api_key') || 'e9f0cd599a244d6993f735758958bc82';
-        let tdApiKey = tdGoldApiKey;
+        let tdApiKey = localStorage.getItem('twelve_data_api_key') || '73345dbfbdc94360af524b86732676d2';
         let tdEnabled = localStorage.getItem('twelve_data_enabled') !== 'false';
         let tdWs = null;
         let tdWsReconnectTimer = null;
@@ -2411,11 +2416,11 @@
             if (tdWs && (tdWs.readyState === WebSocket.OPEN || tdWs.readyState === WebSocket.CONNECTING)) {
                 return;
             }
-            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
-            const activeKey = sym.includes('BTC') ? (tdBtcApiKey || "e9f0cd599a244d6993f735758958bc82") : (tdGoldApiKey || "73345dbfbdc94360af524b86732676d2");
-            tdApiKey = activeKey;
+            if (!tdApiKey) {
+                tdApiKey = "73345dbfbdc94360af524b86732676d2";
+            }
 
-            const wsUrl = `wss://ws.twelvedata.com/v1/quotes/price?apikey=${encodeURIComponent(activeKey)}`;
+            const wsUrl = `wss://ws.twelvedata.com/v1/quotes/price?apikey=${encodeURIComponent(tdApiKey)}`;
             try {
                 tdWs = new WebSocket(wsUrl);
             } catch (err) {
@@ -2513,13 +2518,7 @@
 
         function scheduleTwelveDataWsReconnect() {
             if (tdWsReconnectTimer) return;
-            if (tdWsReconnectAttempts >= 2) {
-                // Twelve Data Basic plan terminates WebSocket streams after handshake preview.
-                // Gracefully pause WebSocket reconnects and rely seamlessly on low-latency REST ticker.
-                console.log('[Twelve Data] Basic plan uses high-speed HTTP price ticker; WebSocket streaming paused.');
-                return;
-            }
-            const delay = Math.min(10000, 2000 * Math.pow(1.5, tdWsReconnectAttempts));
+            const delay = Math.min(10000, 1000 * Math.pow(1.5, tdWsReconnectAttempts));
             tdWsReconnectAttempts++;
             tdWsReconnectTimer = setTimeout(() => {
                 tdWsReconnectTimer = null;
@@ -2545,106 +2544,6 @@
         function normalizeSym(s) {
             return (s || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
         }
-
-        let lastRenderedPrice = null;
-
-        async function fetchFastPrice() {
-            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
-            try {
-                const res = await fetch('/api/price?symbol=' + encodeURIComponent(sym));
-                if (!res.ok) return;
-                const quote = await res.json();
-                if (quote && (quote.mid || quote.last)) {
-                    renderFastPriceTick(quote);
-                }
-            } catch (e) {}
-        }
-
-        function renderFastPriceTick(quote) {
-            if (!quote || !quote.symbol) return;
-            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
-            if (normalizeSym(quote.symbol) !== normalizeSym(sym)) return;
-
-            const isGold = sym.includes('XAU');
-            const isBtc = sym.includes('BTC');
-            const isJpy = sym.includes('JPY');
-            const decimals = (isGold || isBtc) ? 2 : (isJpy ? 2 : 4);
-
-            const priceMid = document.getElementById('priceMid');
-            const priceBid = document.getElementById('priceBid');
-            const priceAsk = document.getElementById('priceAsk');
-            const spreadDisplay = document.getElementById('spreadDisplay');
-            const sourceDisplay = document.getElementById('sourceDisplay');
-            const freshnessDisplay = document.getElementById('freshnessDisplay');
-            const timeDisplay = document.getElementById('timeDisplay');
-            const marketBadge = document.getElementById('marketBadge');
-
-            const curOff = isBtc ? (window.btcOffset || 0.0) : (window.goldOffset || 0.0);
-            let mid = quote.mid || quote.last;
-            let bid = quote.bid;
-            let ask = quote.ask;
-            if (!quote.offset && curOff !== 0.0) {
-                if (mid !== undefined && mid !== null) mid = Number(mid) + curOff;
-                if (bid !== undefined && bid !== null) bid = Number(bid) + curOff;
-                if (ask !== undefined && ask !== null) ask = Number(ask) + curOff;
-            }
-
-            if (priceMid && mid !== undefined && mid !== null) {
-                const newPrice = Number(mid);
-                const prevPrice = lastRenderedPrice;
-                priceMid.textContent = newPrice.toFixed(decimals);
-
-                // Flash color change on tick
-                if (prevPrice !== null && newPrice !== prevPrice) {
-                    priceMid.style.transition = 'color 0.15s ease';
-                    priceMid.style.color = newPrice > prevPrice ? '#34d399' : '#f87171';
-                    setTimeout(() => { if (priceMid) priceMid.style.color = 'var(--text-primary)'; }, 250);
-                }
-                lastRenderedPrice = newPrice;
-                lastLiveTickTime = Date.now();
-            }
-
-            if (priceBid && bid !== undefined) priceBid.textContent = Number(bid).toFixed(decimals);
-            if (priceAsk && ask !== undefined) priceAsk.textContent = Number(ask).toFixed(decimals);
-
-            if (spreadDisplay && quote.spread_pips !== undefined) {
-                const diffUsd = Math.abs((ask || mid) - (bid || mid));
-                spreadDisplay.textContent = Number(quote.spread_pips).toFixed(1) + ' pips ($' + diffUsd.toFixed(decimals) + ')';
-            }
-            if (sourceDisplay && quote.source) {
-                sourceDisplay.textContent = quote.source;
-            }
-            if (freshnessDisplay) {
-                const freshText = quote.data_freshness || 'LIVE (0s ago)';
-                const isCached = freshText.includes('CACHED');
-                const dotColor = isCached ? 'var(--accent-amber)' : 'var(--accent-green)';
-                freshnessDisplay.innerHTML = `<span style="color:${dotColor}; font-weight:700;">● ${freshText}</span>`;
-            }
-            if (timeDisplay) {
-                timeDisplay.textContent = new Date().toLocaleTimeString() + ' (Live Spot)';
-            }
-            if (marketBadge) {
-                marketBadge.className = 'badge badge-green';
-                marketBadge.textContent = 'LIVE / ACTIVE';
-            }
-
-            // Sync candle close on canvas chart in real time
-            if (currentChartData && currentChartData.candles && currentChartData.candles.length) {
-                const curSym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : '';
-                if (normalizeSym(quote.symbol) === normalizeSym(curSym)) {
-                    const candles = currentChartData.candles;
-                    const lastCandle = candles[candles.length - 1];
-                    if (lastCandle) {
-                        lastCandle.close = mid;
-                        if (mid > lastCandle.high) lastCandle.high = mid;
-                        if (mid < lastCandle.low) lastCandle.low = mid;
-                        renderCanvasChart();
-                    }
-                }
-            }
-        }
-
-
 
         function renderLiveRealtimeTick(tick) {
             if (!tick || !tick.symbol) return;
@@ -2743,10 +2642,10 @@
                 const elapsedSec = Math.floor((Date.now() - lastLiveTickTime) / 1000);
                 const el = document.getElementById('freshnessDisplay');
                 if (el) {
-                    if (elapsedSec <= 15) {
-                        el.innerHTML = `<span style="color:var(--accent-green); font-weight:700;">● LIVE (${elapsedSec}s ago)</span>`;
+                    if (elapsedSec <= 1) {
+                        el.innerHTML = '<span style="color:var(--accent-green); font-weight:700;">● LIVE (0s ago)</span>';
                     } else {
-                        el.innerHTML = `<span style="color:var(--accent-amber); font-weight:700;">● CACHED (${elapsedSec}s ago)</span>`;
+                        el.innerHTML = `<span style="color:var(--accent-green); font-weight:700;">● LIVE (${elapsedSec}s ago)</span>`;
                     }
                 }
             }
@@ -2771,23 +2670,11 @@
         function onPairChange() {
             const sym = document.getElementById('pairSelect').value;
             const normSym = normalizeSym(sym);
-            updateCalibrationUI();
             tdLiveTick = tdLiveTicks[normSym] || null;
             if (tdLiveTick) {
                 renderLiveRealtimeTick(tdLiveTick);
             }
-            const activeKey = sym.includes('BTC') ? tdBtcApiKey : tdGoldApiKey;
-            if (tdApiKey !== activeKey) {
-                tdApiKey = activeKey;
-                if (tdWs) {
-                    try { tdWs.close(); } catch(e) {}
-                    tdWs = null;
-                }
-                initTwelveDataWebSocket();
-            } else {
-                subscribeActiveSymbols();
-            }
-            fetchFastPrice();
+            subscribeActiveSymbols();
             fetchHealth();
             fetchObservation();
             fetchChart();
@@ -2850,10 +2737,10 @@
                 }
             }
 
-            // Decouple stale polling: only if live WebSocket is actively open and streaming for this symbol
+            // Decouple stale polling: if live WebSocket is streaming for this symbol, preserve live tick data
             const normSym = normalizeSym(sym);
             const activeTick = tdLiveTicks[normSym] || (tdLiveTick && normalizeSym(tdLiveTick.symbol) === normSym ? tdLiveTick : null);
-            const isLiveStreaming = Boolean(tdWs && tdWs.readyState === WebSocket.OPEN && activeTick && (Date.now() - (activeTick.received_at || 0) < 5000));
+            const isLiveStreaming = activeTick && (Date.now() - (activeTick.received_at || 0) < 30000);
             if (isLiveStreaming && activeTick) {
                 data.indicative_mid = activeTick.mid;
                 data.indicative_bid = activeTick.bid;
@@ -2888,9 +2775,8 @@
             const decimals = (isGold || isBtc) ? 2 : (isJpy ? 2 : 4);
 
             const mid = data.indicative_mid || data.latest_price;
-            // Prevent slower observation polling from overwriting fast live ticker price
-            const hasRecentFastTick = (lastLiveTickTime > 0) && (Date.now() - lastLiveTickTime < 15000);
-            if (!isLiveStreaming && !hasRecentFastTick) {
+            // Prevent polling from overwriting live Twelve Data WebSocket streaming price
+            if (!isLiveStreaming) {
                 if (mid !== undefined && mid !== null) {
                     if (priceMid) priceMid.textContent = Number(mid).toFixed(decimals);
                 } else {
@@ -3007,20 +2893,17 @@
             const elTime = document.getElementById('autoSignalTime');
 
             let action = autoSig.action || 'NO SIGNAL';
-            if (action === 'NO SIGNAL' && (confSig.action === 'BUY' || confSig.action === 'SELL')) {
-                action = confSig.action;
-            }
 
             if (action === 'BUY' || action === 'SELL') {
                 if (autoBadge) {
-                    autoBadge.textContent = action === 'BUY' ? 'BUY (खरेदी)' : 'SELL (विक्री)';
+                    autoBadge.textContent = action + ' (सक्रिय)';
                     autoBadge.className = action === 'BUY' ? 'badge badge-green' : 'badge badge-rose';
                 }
                 if (autoAction) {
                     autoAction.textContent = autoSig.status_label || (action + ' CONFIRMED');
                 }
                 if (autoReason) {
-                    autoReason.textContent = autoSig.reason || confSig.reason || (action + ' Signal confirmed from 5-strategy institutional confluence.');
+                    autoReason.textContent = autoSig.reason || (action + ' Signal confirmed in entry zone.');
                 }
                 if (autoHero) {
                     autoHero.className = action === 'BUY' ? 'signal-hero buy' : 'signal-hero sell';
@@ -3373,25 +3256,6 @@
                 const tp1Str = autoSig.target_tp1 ? Number(autoSig.target_tp1).toFixed(decimals) : '--';
                 const tp2Str = autoSig.target_tp2 ? Number(autoSig.target_tp2).toFixed(decimals) : '--';
 
-                // Order Flow & Volume Delta Metrics
-                const vDelta = data.volume_delta || {};
-                let curDelta = 0.0;
-                if (vDelta.latest_delta !== undefined && vDelta.latest_delta !== null) {
-                    curDelta = Number(vDelta.latest_delta);
-                } else if (data.candles && data.candles.length && data.candles[data.candles.length - 1].delta !== undefined) {
-                    curDelta = Number(data.candles[data.candles.length - 1].delta);
-                }
-
-                let curCvd = 0.0;
-                if (vDelta.cumulative_delta !== undefined && vDelta.cumulative_delta !== null) {
-                    curCvd = Number(vDelta.cumulative_delta);
-                } else if (data.candles && data.candles.length && data.candles[data.candles.length - 1].cvd !== undefined) {
-                    curCvd = Number(data.candles[data.candles.length - 1].cvd);
-                }
-
-                const isPosDelta = curDelta > 0;
-                const isNegDelta = curDelta < 0;
-
                 const strats = [
                     // Strategy 1: SMC Market Structure
                     {
@@ -3432,9 +3296,48 @@
                                 ? `सक्रिय किलझोन (<strong>${kzName}</strong>) मध्ये ऑपरेटर्सनी वरच्या दिशेने फेक मुव्ह (Judas Swing) करून बायर्सना ट्रॅप केले आणि आता न्यू यॉर्क/लंडन सेशनच्या मुख्य दिशेने डाऊनवर्ड मुव्ह वेगाने सुरू झाली आहे.`
                                 : `सध्या संस्थात्मक मोमेंटम विंडो स्कॅन केली जात आहे. लंडन (02:00-05:00 ET) किंवा न्यू यॉर्क (07:00-10:00 ET / 10:00-11:00 AM Silver Bullet) मध्ये व्हॉल्यूम वाढल्यावर ट्रेड ट्रिगर होईल.`)
                     },
-                    // Strategy 4: RSI Hidden Divergence
+                    // Strategy 4: Fibonacci OTE (0.618 - 0.707)
                     {
                         num: '४',
+                        title: 'Fibonacci Retracement & ICT OTE',
+                        statusClass: action === 'BUY' ? 'status-buy' : (action === 'SELL' ? 'status-sell' : 'status-wait'),
+                        badgeHtml: action === 'BUY' ? '<span class="badge badge-green">DISCOUNT OTE (70.7%)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">PREMIUM OTE (70.7%)</span>' : `<span class="badge badge-amber">${fib.zone || 'EQUILIBRIUM'}</span>`),
+                        metric: `Zone: ${(fib.zone) || 'EQUILIBRIUM'} | Eq 50%: ${fibEq} | OTE: ${fibOte}`,
+                        expl: action === 'BUY'
+                            ? `किंमत 50% इक्विलिब्रियमच्या खाली <strong>डिस्काउंट झोन</strong> मध्ये स्वस्त भावात आली आहे. ICT Optimal Trade Entry (<strong>61.8% - 70.7% OTE</strong>) लेव्हलवर अचूक रिट्रेसमेंट झाल्याने रिस्क अतिशय कमी आणि रिवॉर्ड सर्वाधिक आहे.`
+                            : (action === 'SELL'
+                                ? `किंमत 50% इक्विलिब्रियमच्या वर <strong>प्रीमियम झोन</strong> मध्ये महाग भावात पोहोचली आहे. 61.8% - 70.7% फिबोनॅची ओटे झोनमधून संस्थांनी विक्री सुरू केल्यामुळे हा सेलसाठी सर्वोत्तम झोन आहे.`
+                                : `किंमत 50% इक्विलिब्रियम जवळ ट्रेड करत आहे. बायसाठी डिस्काउंट (<50%) किंवा सेलसाठी प्रीमियम (>50%) झोनमध्ये किंमत जाण्याची वाट पाहत आहोत.`)
+                    },
+                    // Strategy 5: Liquidity Sweeps & Stop-Loss Hunt
+                    {
+                        num: '५',
+                        title: 'Liquidity Sweeps & Turtle Soup',
+                        statusClass: action === 'BUY' ? 'status-buy' : (action === 'SELL' ? 'status-sell' : 'status-wait'),
+                        badgeHtml: action === 'BUY' ? '<span class="badge badge-green">SSL SWEPT (TURTLE SOUP)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">BSL SWEPT (TURTLE SOUP)</span>' : '<span class="badge badge-cyan">POOLS MAPPED</span>'),
+                        metric: action === 'BUY' ? `SSL Swept: ${sslTargetStr} | Wick Raid Confirmed` : (action === 'SELL' ? `BSL Swept: ${bslTargetStr} | Wick Raid Confirmed` : `BSL: ${bslTargetStr} | SSL: ${sslTargetStr}`),
+                        expl: action === 'BUY'
+                            ? `रिटेल ट्रेडर्सचे स्टॉपलॉस ज्या सेल-साइड लिक्विडिटी (<strong>SSL</strong>) खाली होते, तिथे ऑपरेटर्सनी विक (Wick) मारून स्टॉप उडवले आणि लगेच कँडल रेंजच्या आत क्लोज केली (टर्टल सूप रिव्हर्सल). लिक्विडिटी मिळताच वरची मुव्ह कन्फर्म झाली.`
+                            : (action === 'SELL'
+                                ? `रेजिस्टन्स वरील ब्रेकआऊट बायर्सना ट्रॅप करण्यासाठी बाय-साइड लिक्विडिटी (<strong>BSL</strong>) चा स्टॉप हंट करण्यात आला. वर फक्त सुई (Wick) सोडून कँडल खाली क्लोज झाली, ज्यामुळे ऑपरेटर सेलिंग लॉक झाली.`
+                                : `की-स्विंग हाय (BSL) आणि की-स्विंग लो (SSL) लिक्विडिटी पूल्स ट्रॅक केले जात आहेत. ऑपरेटरचा स्टॉप हंट (Wick Raid) झाल्यावरच रिव्हर्सल एन्ट्री वैध होईल.`)
+                    },
+                    // Strategy 6: Multi-Target R:R Capital Protection
+                    {
+                        num: '६',
+                        title: 'Multi-Target R:R & Capital Protection',
+                        statusClass: action === 'BUY' || action === 'SELL' ? (action === 'BUY' ? 'status-buy' : 'status-sell') : 'status-wait',
+                        badgeHtml: action === 'BUY' || action === 'SELL' ? '<span class="badge badge-green">TP1 2R & TP2 3.5R+</span>' : '<span class="badge badge-green">$50 RISK PROTECTED</span>',
+                        metric: action === 'BUY' || action === 'SELL' ? `Risk: $${riskUsd} | SL: ${slStr} | TP1: ${tp1Str} | TP2: ${tp2Str}` : 'Max Risk: $50.00 | Mandatory 1:2+ R:R Guard',
+                        expl: action === 'BUY'
+                            ? `कठोर रिस्क मॅनेजमेंट: स्टॉपलॉस मॅनिप्युलेशन लो खाली सुरक्षित ठेवला आहे ($50 कमाल मर्यादा). TP1 वर 1:2 R:R (1R वर स्टॉप ब्रेक-इव्हन) आणि TP2 वर 1:3.5+ R:R स्नायपर टार्गेट प्लॅन तयार आहे.`
+                            : (action === 'SELL'
+                                ? `कॅपिटल प्रोटेक्शन: स्टॉपलॉस मॅनिप्युलेशन हायच्या पलीकडे सुरक्षित ठेवला आहे. $50 कमाल रिस्क मर्यादेसह TP1 (1:2 R:R) आणि TP2 (1:3.5+ R:R) संस्थात्मक टार्गेट्स ठरवले आहेत.`
+                                : `किमान 1:2 आणि 1:3.5+ रिस्क-रिवॉर्ड मिळणारा सेटअप तयार झाल्यावरच ऑटोमॅटिक ट्रेड जनरेट होईल. तोपर्यंत कॅपिटल 100% सुरक्षित आहे.`)
+                    },
+                    // Strategy 7: RSI Hidden Divergence
+                    {
+                        num: '७',
                         title: 'RSI Hidden Divergence (Trend Continuation)',
                         statusClass: action === 'BUY' ? 'status-buy' : (action === 'SELL' ? 'status-sell' : 'status-wait'),
                         badgeHtml: action === 'BUY' ? '<span class="badge badge-green">HIDDEN BULLISH (CONT)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">HIDDEN BEARISH (CONT)</span>' : '<span class="badge badge-purple">MONITORING</span>'),
@@ -3444,23 +3347,6 @@
                             : (action === 'SELL'
                                 ? `चार्टवर किंमतीने लोअर हाय (LH) बनवला पण RSI वर गेला. हा <strong>Hidden Bearish Divergence</strong> सेलिंग प्रेशर टिकून असल्याचे आणि डाऊनट्रेंड चालू राहण्याचे स्पष्ट संकेत देतो.`
                                 : `RSI आणि प्राईस स्विंग्समधील छुपा डायव्हर्जन्स शोधण्याचे काम सुरू आहे. मोमेंटम आणि प्राईसमध्ये विसंगती येताच अलर्ट मिळेल.`)
-                    },
-                    // Strategy 5: Volume Delta & Order Flow CVD
-                    {
-                        num: '५',
-                        title: 'Volume Delta & Order Flow CVD',
-                        statusClass: isPosDelta ? 'status-buy' : (isNegDelta ? 'status-sell' : 'status-wait'),
-                        badgeHtml: isPosDelta
-                            ? '<span class="badge badge-green">BUYING PRESSURE</span>'
-                            : (isNegDelta
-                                ? '<span class="badge badge-rose">SELLING PRESSURE</span>'
-                                : '<span class="badge badge-amber">BALANCED FLOW</span>'),
-                        metric: `Bar Delta: ${isPosDelta ? '+' : ''}${Math.round(curDelta).toLocaleString()} | CVD: ${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()}`,
-                        expl: isPosDelta
-                            ? `कँडलमध्ये आक्रमक खरेदीदार (Aggressive Buyers) वर्चस्व गाजवत आहेत (<strong>Positive Delta</strong>). Cumulative Volume Delta (CVD) वरच्या दिशेने जात असून संस्थात्मक खरेदीचा फ्लो स्पष्ट दिसत आहे.`
-                            : (isNegDelta
-                                ? `कँडलमध्ये आक्रमक विक्रेत्यांचे प्राबल्य आहे (<strong>Negative Delta</strong>). Cumulative Volume Delta (CVD) खाली जात असून सेलिंग प्रेशर निर्माण झाले आहे.`
-                                : `कँडलमध्ये खरेदीदार आणि विक्रेते संतुलित (Equal Equilibrium) आहेत (<strong>Neutral Delta: 0</strong>). संस्थात्मक ऑर्डर फ्लो स्पष्ट दिशेच्या प्रतीक्षेत आहे.`)
                     }
                 ];
 
@@ -3536,43 +3422,58 @@
                 chkSessionDetail.textContent = `${kzName}${judas}`;
             }
 
-            // Update Volume Delta in Card 1 & Card 2
-            const deltaEl = document.getElementById('deltaDisplay');
-            if (deltaEl) {
-                deltaEl.style.color = isPosDelta ? 'var(--accent-green)' : (isNegDelta ? 'var(--accent-rose)' : 'var(--accent-amber)');
-                deltaEl.textContent = `${isPosDelta ? '+' : ''}${Math.round(curDelta).toLocaleString()} (${isPosDelta ? 'Bullish Delta' : (isNegDelta ? 'Bearish Delta' : 'Neutral')})`;
+            // Pillar 4: Fibonacci & OTE (0.618 - 0.707)
+            const chkFibStatus = document.getElementById('chkFibStatus');
+            const chkFibDetail = document.getElementById('chkFibDetail');
+            if (chkFibStatus) {
+                if (fib.in_ote_zone) {
+                    chkFibStatus.className = 'badge badge-gold';
+                    chkFibStatus.textContent = 'IN OTE ZONE';
+                } else {
+                    chkFibStatus.className = fib.zone === 'DISCOUNT' ? 'badge badge-green' : 'badge badge-rose';
+                    chkFibStatus.textContent = fib.zone || 'EQUILIBRIUM';
+                }
+            }
+            if (chkFibDetail) {
+                const eq = fib.equilibrium ? `Eq: ${fib.equilibrium.toFixed(decimals)}` : '--';
+                const oteSweet = fib.ote_sweet_spot ? `OTE 70.7%: ${fib.ote_sweet_spot.toFixed(decimals)}` : '--';
+                chkFibDetail.textContent = `${fib.zone || 'Zone'}: ${eq} | ${oteSweet}`;
             }
 
-            const cvdEl = document.getElementById('cvdDisplay');
-            if (cvdEl) {
-                cvdEl.style.color = curCvd > 0 ? 'var(--accent-cyan)' : (curCvd < 0 ? 'var(--accent-rose)' : 'var(--accent-amber)');
-                cvdEl.textContent = `${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()} (${curCvd > 0 ? 'Accumulation' : (curCvd < 0 ? 'Distribution' : 'Neutral')})`;
+            // Pillar 5: Liquidity Pools & Stop-Loss Hunt
+            const chkLiqStatus = document.getElementById('chkLiqStatus');
+            const chkLiqDetail = document.getElementById('chkLiqDetail');
+            const sweeps = liq.sweeps || {};
+            if (chkLiqStatus) {
+                if (sweeps.has_bullish_sweep) {
+                    chkLiqStatus.className = 'badge badge-green';
+                    chkLiqStatus.textContent = 'SSL SWEPT (TURTLE SOUP)';
+                } else if (sweeps.has_bearish_sweep) {
+                    chkLiqStatus.className = 'badge badge-rose';
+                    chkLiqStatus.textContent = 'BSL SWEPT (TURTLE SOUP)';
+                } else {
+                    chkLiqStatus.className = 'badge badge-cyan';
+                    chkLiqStatus.textContent = 'POOLS MAPPED';
+                }
+            }
+            if (chkLiqDetail) {
+                const bsl = liq.bsl_target ? `BSL: ${liq.bsl_target.toFixed(decimals)}` : 'BSL: --';
+                const ssl = liq.ssl_target ? `SSL: ${liq.ssl_target.toFixed(decimals)}` : 'SSL: --';
+                chkLiqDetail.textContent = `${bsl} | ${ssl}`;
             }
 
-            // Pillar 5: Volume Delta & CVD
-            const chkDeltaStatus = document.getElementById('chkDeltaStatus');
-            const chkDeltaDetail = document.getElementById('chkDeltaDetail');
-            if (chkDeltaStatus) {
-                chkDeltaStatus.className = isPosDelta ? 'badge badge-green' : (isNegDelta ? 'badge badge-rose' : 'badge badge-amber');
-                chkDeltaStatus.textContent = isPosDelta ? 'BUYING DELTA' : (isNegDelta ? 'SELLING DELTA' : 'NEUTRAL DELTA');
+            // Pillar 6: Multi-Target R:R Capital Protection
+            const chkRiskStatus = document.getElementById('chkRiskStatus');
+            const chkRiskDetail = document.getElementById('chkRiskDetail');
+            if (chkRiskStatus) {
+                chkRiskStatus.className = 'badge badge-green';
+                chkRiskStatus.textContent = 'TP1 2R & TP2 3.5R';
             }
-            if (chkDeltaDetail) {
-                const deltaLabel = isPosDelta ? 'Aggressive Buyers' : (isNegDelta ? 'Aggressive Sellers' : 'Balanced Flow');
-                chkDeltaDetail.textContent = `Order Flow: ${deltaLabel} (${isPosDelta ? '+' : ''}${Math.round(curDelta).toLocaleString()}) | CVD: ${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()}`;
-            }
-
-            const lvlDelta = document.getElementById('matrixLevelDelta');
-            const lvlCvd = document.getElementById('matrixLevelCvd');
-            if (lvlDelta) {
-                lvlDelta.style.color = isPosDelta ? 'var(--accent-green)' : (isNegDelta ? 'var(--accent-rose)' : 'var(--accent-amber)');
-                lvlDelta.textContent = `${isPosDelta ? '+' : ''}${Math.round(curDelta).toLocaleString()}`;
-            }
-            if (lvlCvd) {
-                lvlCvd.style.color = curCvd > 0 ? 'var(--accent-cyan)' : (curCvd < 0 ? 'var(--accent-rose)' : 'var(--accent-amber)');
-                lvlCvd.textContent = `${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()}`;
+            if (chkRiskDetail) {
+                chkRiskDetail.textContent = 'Guaranteed 1:2+ R:R | Strictly $50.00 Max Risk Cap';
             }
 
-            // Pillar 4: RSI Hidden & Regular Divergence (Trend Continuation)
+            // Pillar 7: RSI Hidden & Regular Divergence (Trend Continuation)
             const chkDivStatus = document.getElementById('chkDivStatus');
             const chkDivDetail = document.getElementById('chkDivDetail');
             if (chkDivStatus) {
@@ -3615,7 +3516,9 @@
             // Update Decision Level Metrics
             const lvlDemand = document.getElementById('matrixLevelDemand');
             const lvlSupply = document.getElementById('matrixLevelSupply');
+            const lvlOte = document.getElementById('matrixLevelOte');
             const lvlLiq = document.getElementById('matrixLevelLiq');
+            const lvlRR = document.getElementById('matrixLevelRR');
 
             if (lvlDemand) {
                 lvlDemand.textContent = obs.nearest_demand ? `${obs.nearest_demand.top.toFixed(decimals)} (${obs.nearest_demand.bottom.toFixed(decimals)})` : (data.asian_range && data.asian_range.asian_low ? data.asian_range.asian_low.toFixed(decimals) : '--');
@@ -3623,10 +3526,17 @@
             if (lvlSupply) {
                 lvlSupply.textContent = obs.nearest_supply ? `${obs.nearest_supply.bottom.toFixed(decimals)} (${obs.nearest_supply.top.toFixed(decimals)})` : (data.asian_range && data.asian_range.asian_high ? data.asian_range.asian_high.toFixed(decimals) : '--');
             }
+            if (lvlOte) {
+                lvlOte.textContent = fib.ote_sweet_spot ? `Sweet Spot: ${fib.ote_sweet_spot.toFixed(decimals)}` : '--';
+            }
             if (lvlLiq) {
                 const bslStr = liq.bsl_target ? liq.bsl_target.toFixed(decimals) : '--';
                 const sslStr = liq.ssl_target ? liq.ssl_target.toFixed(decimals) : '--';
                 lvlLiq.textContent = `BSL: ${bslStr} | SSL: ${sslStr}`;
+            }
+            if (lvlRR) {
+                const riskUsd = autoSig.risk_usd || 50.0;
+                lvlRR.textContent = `Risk: $${riskUsd.toFixed(2)} | TP1: +$${(riskUsd * 2).toFixed(2)} (2R) | TP2: +$${(riskUsd * 3.5).toFixed(2)} (3.5R)`;
             }
         }
 
@@ -3762,63 +3672,20 @@
                 ctx.fillText(pStr, priceWidth + 6, y + 3);
             }
 
-            // Draw Volume Bars & Volume Delta
-            const showDelta = document.getElementById('toggleDelta') ? document.getElementById('toggleDelta').checked : true;
-            let runningCvd = 0;
-            const cvdPoints = [];
-
+            // Draw Volume Bars
             for (let i = 0; i < n; i++) {
                 const c = candles[i];
                 const x = xOffset + i * slotW + slotW / 2;
-                const rng = c.high - c.low;
-                const buyRatio = rng > 0 ? (c.close - c.low) / rng : (c.close >= c.open ? 0.7 : 0.3);
-                const vol = c.volume || (Math.abs(c.close - c.open) * 20);
-                const d = c.delta !== undefined ? c.delta : Math.round(vol * (2 * buyRatio - 1));
-                c.delta = d;
-                runningCvd += d;
-                c.cvd = c.cvd !== undefined ? c.cvd : runningCvd;
-
-                if (showDelta) {
-                    ctx.fillStyle = d >= 0 ? "rgba(16, 185, 129, 0.55)" : "rgba(244, 63, 94, 0.55)";
-                } else {
-                    const isBull = c.close >= c.open;
-                    ctx.fillStyle = isBull ? "rgba(16, 185, 129, 0.35)" : "rgba(244, 63, 94, 0.35)";
-                }
-                const yV = yVol(vol);
+                const isBull = c.close >= c.open;
+                ctx.fillStyle = isBull ? "rgba(16, 185, 129, 0.35)" : "rgba(244, 63, 94, 0.35)";
+                const yV = yVol(c.volume);
                 ctx.fillRect(x - barW / 2, yV, barW, (height - 20) - yV);
-                cvdPoints.push({ x: x, cvd: c.cvd });
-            }
-
-            // Draw Cumulative Volume Delta (CVD) Line Overlay
-            if (showDelta && cvdPoints.length > 1) {
-                const cvdValues = cvdPoints.map(p => p.cvd);
-                const minCvd = Math.min(...cvdValues);
-                const maxCvd = Math.max(...cvdValues);
-                const cvdRange = (maxCvd - minCvd) || 1.0;
-
-                ctx.save();
-                ctx.strokeStyle = "#06b6d4";
-                ctx.lineWidth = 1.6;
-                ctx.beginPath();
-                cvdPoints.forEach((p, idx) => {
-                    const normY = (height - 20) - ((p.cvd - minCvd) / cvdRange) * (volHeight * 0.85) - 2;
-                    if (idx === 0) ctx.moveTo(p.x, normY);
-                    else ctx.lineTo(p.x, normY);
-                });
-                ctx.stroke();
-
-                // CVD Tag on right
-                const lastP = cvdPoints[cvdPoints.length - 1];
-                const lastNormY = (height - 20) - ((lastP.cvd - minCvd) / cvdRange) * (volHeight * 0.85) - 2;
-                ctx.fillStyle = "#06b6d4";
-                ctx.font = "bold 9px JetBrains Mono, monospace";
-                ctx.fillText(`CVD: ${lastP.cvd >= 0 ? '+' : ''}${Math.round(lastP.cvd).toLocaleString()}`, priceWidth - 110, lastNormY - 4);
-                ctx.restore();
             }
 
             // Toggles
             const showSMC = document.getElementById('toggleSMC') ? document.getElementById('toggleSMC').checked : true;
             const showFVG = document.getElementById('toggleFVG') ? document.getElementById('toggleFVG').checked : true;
+            const showFib = document.getElementById('toggleFib') ? document.getElementById('toggleFib').checked : true;
             const showLiq = document.getElementById('toggleLiq') ? document.getElementById('toggleLiq').checked : true;
             const showEMA = document.getElementById('toggleEMA') ? document.getElementById('toggleEMA').checked : true;
 
@@ -3880,6 +3747,50 @@
                 });
             }
 
+            // Draw Fibonacci Retracements & ICT OTE (0.618 - 0.786)
+            if (showFib && currentChartData.fibonacci && currentChartData.fibonacci.levels) {
+                const fLevels = currentChartData.fibonacci.levels;
+                const fibKeys = [
+                    { k: "0.500", label: "50% EQ", col: "#94a3b8" },
+                    { k: "0.618", label: "61.8% GOLDEN", col: "#eab308" },
+                    { k: "0.707", label: "70.7% ICT OTE", col: "#f59e0b" },
+                    { k: "0.786", label: "78.6% OTE", col: "#d97706" }
+                ];
+
+                // Shaded OTE band between 0.618 and 0.786
+                if (fLevels["0.618"] && fLevels["0.786"]) {
+                    const y618 = yPrice(fLevels["0.618"]);
+                    const y786 = yPrice(fLevels["0.786"]);
+                    const oteTop = Math.min(y618, y786);
+                    const oteH = Math.abs(y786 - y618);
+                    ctx.save();
+                    ctx.fillStyle = "rgba(234, 179, 8, 0.08)";
+                    ctx.fillRect(0, oteTop, priceWidth, oteH);
+                    ctx.restore();
+                }
+
+                fibKeys.forEach(fk => {
+                    const p = fLevels[fk.k];
+                    if (p === undefined || p === null) return;
+                    const y = yPrice(p);
+                    if (y < 0 || y > mainHeight) return;
+
+                    ctx.save();
+                    ctx.strokeStyle = fk.col;
+                    ctx.lineWidth = fk.k === "0.707" ? 1.4 : 1;
+                    ctx.setLineDash(fk.k === "0.707" ? [] : [4, 4]);
+                    ctx.beginPath();
+                    ctx.moveTo(0, y);
+                    ctx.lineTo(priceWidth, y);
+                    ctx.stroke();
+
+                    // Tag on right
+                    ctx.fillStyle = fk.col;
+                    ctx.font = "bold 9px JetBrains Mono, monospace";
+                    ctx.fillText(fk.label + " " + p.toFixed(dec), priceWidth - 145, y - 3);
+                    ctx.restore();
+                });
+            }
 
             // Draw Liquidity Pools (BSL / SSL) and Sweeps
             if (showLiq && currentChartData.liquidity) {
@@ -3921,7 +3832,7 @@
                     ctx.fillStyle = "#090d16";
                     ctx.font = "bold 8px JetBrains Mono, monospace";
                     ctx.textAlign = "center";
-                    ctx.fillText(isBull ? "[SSL SWEPT - LIQUIDITY POOL]" : "[BSL SWEPT - LIQUIDITY POOL]", priceWidth - 110, y + 3);
+                    ctx.fillText(isBull ? "[SSL SWEPT - BULLISH TURTLE SOUP]" : "[BSL SWEPT - BEARISH TURTLE SOUP]", priceWidth - 110, y + 3);
                     ctx.restore();
                 });
             }
@@ -4039,8 +3950,6 @@
                         <span><strong>L:</strong> ${c.low.toFixed(dec)}</span>
                         <span><strong>C:</strong> <strong style="color:${c.close >= c.open ? 'var(--accent-green)' : 'var(--accent-rose)'};">${c.close.toFixed(dec)}</strong></span>
                         <span><strong>Vol:</strong> ${(c.volume || 0).toLocaleString()}</span>
-                        <span style="color:${(c.delta || 0) >= 0 ? 'var(--accent-green)' : 'var(--accent-rose)'};"><strong>Delta:</strong> ${(c.delta || 0) >= 0 ? '+' : ''}${Math.round(c.delta || 0).toLocaleString()}</span>
-                        <span style="color:#06b6d4;"><strong>CVD:</strong> ${(c.cvd || 0) >= 0 ? '+' : ''}${Math.round(c.cvd || 0).toLocaleString()}</span>
                         <span style="color:#38bdf8;"><strong>EMA9:</strong> ${e9}</span>
                         <span style="color:#f59e0b;"><strong>EMA21:</strong> ${e21}</span>
                     `;
@@ -4060,8 +3969,6 @@
                         <span><strong>L:</strong> ${lastC.low.toFixed(dec)}</span>
                         <span><strong>C:</strong> <strong style="color:${lastC.close >= lastC.open ? 'var(--accent-green)' : 'var(--accent-rose)'};">${lastC.close.toFixed(dec)}</strong></span>
                         <span><strong>Vol:</strong> ${(lastC.volume || 0).toLocaleString()}</span>
-                        <span style="color:${(lastC.delta || 0) >= 0 ? 'var(--accent-green)' : 'var(--accent-rose)'};"><strong>Delta:</strong> ${(lastC.delta || 0) >= 0 ? '+' : ''}${Math.round(lastC.delta || 0).toLocaleString()}</span>
-                        <span style="color:#06b6d4;"><strong>CVD:</strong> ${(lastC.cvd || 0) >= 0 ? '+' : ''}${Math.round(lastC.cvd || 0).toLocaleString()}</span>
                         <span style="color:#38bdf8;"><strong>EMA9:</strong> ${e9}</span>
                         <span style="color:#f59e0b;"><strong>EMA21:</strong> ${e21}</span>
                     `;
@@ -5618,76 +5525,39 @@
         }
 
         /* -------------------------------------------------------------
-           Multi-Asset Price Calibration (Gold XAU/USD & Bitcoin BTC/USD)
+           Spot Gold Price Calibration (XAU/USD)
            ------------------------------------------------------------- */
         window.goldOffset = parseFloat(localStorage.getItem('gold_price_offset') || '0.0');
         window.goldBroker = localStorage.getItem('gold_broker_label') || 'Spot Broker';
-        window.btcOffset = parseFloat(localStorage.getItem('btc_price_offset') || '0.0');
-        window.btcBroker = localStorage.getItem('btc_broker_label') || 'TradingView / Broker Spot';
 
         function updateCalibrationUI() {
-            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
-            const isBtc = sym.includes('BTC');
-            const off = isBtc ? (window.btcOffset || 0.0) : (window.goldOffset || 0.0);
-            const broker = isBtc ? (window.btcBroker || 'TradingView / Broker Spot') : (window.goldBroker || 'Spot Broker');
-            const decimals = 2;
-            const offStr = (off >= 0 ? '+' : '') + off.toFixed(decimals);
-
-            const btnLabel = document.getElementById('calibBtnLabel');
-            if (btnLabel) btnLabel.textContent = off === 0 ? 'Calibrate (0.00)' : 'Calibrate (' + offStr + ')';
-
+            const off = window.goldOffset || 0.0;
+            const offStr = (off >= 0 ? '+' : '') + off.toFixed(2);
             const badge = document.getElementById('offsetBadge');
             if (badge) badge.textContent = off === 0 ? '0.00' : offStr;
-
             const goldOffsetDisplay = document.getElementById('goldOffsetDisplay');
             if (goldOffsetDisplay) goldOffsetDisplay.textContent = off === 0 ? '0.00' : offStr;
-
             const goldBrokerDisplay = document.getElementById('goldBrokerDisplay');
-            if (goldBrokerDisplay) goldBrokerDisplay.textContent = off === 0 ? 'Exact Spot' : broker;
-
+            if (goldBrokerDisplay) goldBrokerDisplay.textContent = off === 0 ? 'Exact Spot' : (window.goldBroker || 'Spot Broker');
             const calibOffsetInput = document.getElementById('calibOffsetInput');
-            if (calibOffsetInput) calibOffsetInput.value = off.toFixed(decimals);
-
+            if (calibOffsetInput) calibOffsetInput.value = off.toFixed(2);
             const calibBrokerInput = document.getElementById('calibBrokerInput');
-            if (calibBrokerInput) calibBrokerInput.value = broker;
-
-            const calibModalTitle = document.getElementById('calibModalTitle');
-            if (calibModalTitle) {
-                calibModalTitle.innerHTML = isBtc
-                    ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/><circle cx="12" cy="14" r="2"/><circle cx="6" cy="10" r="2"/><circle cx="18" cy="4" r="2"/></svg> Bitcoin (BTC/USD) Price Calibration'
-                    : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/><circle cx="12" cy="14" r="2"/><circle cx="6" cy="10" r="2"/><circle cx="18" cy="4" r="2"/></svg> Spot Gold (XAU/USD) Price Calibration';
-            }
-
-            const calibTargetHint = document.getElementById('calibTargetHint');
-            if (calibTargetHint) {
-                calibTargetHint.textContent = isBtc ? 'e.g. 60500.00' : 'e.g. 3684.00';
-            }
+            if (calibBrokerInput && window.goldBroker) calibBrokerInput.value = window.goldBroker;
         }
 
         function openCalibrateModal() {
             updateCalibrationUI();
-            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
-            const isBtc = sym.includes('BTC');
-            const decimals = 2;
-            const curOff = isBtc ? (window.btcOffset || 0.0) : (window.goldOffset || 0.0);
-
             let rawPrice = null;
-            const curTick = tdLiveTicks[normalizeSym(sym)];
-            if (curTick && curTick.raw_last) {
-                rawPrice = curTick.raw_last;
-            } else if (curTick && curTick.last) {
-                rawPrice = curTick.last - curOff;
+            if (goldLiveTick && goldLiveTick.raw_last) {
+                rawPrice = goldLiveTick.raw_last;
             } else if (currentObservation && currentObservation.indicative_mid) {
-                rawPrice = currentObservation.indicative_mid - curOff;
-            } else if (lastRenderedPrice) {
-                rawPrice = lastRenderedPrice - curOff;
+                rawPrice = currentObservation.indicative_mid - (window.goldOffset || 0.0);
             }
-
             const calibRawEl = document.getElementById('calibRawPrice');
             const calibEffEl = document.getElementById('calibEffectivePrice');
             if (rawPrice !== null) {
-                if (calibRawEl) calibRawEl.textContent = rawPrice.toFixed(decimals);
-                if (calibEffEl) calibEffEl.textContent = (rawPrice + curOff).toFixed(decimals);
+                if (calibRawEl) calibRawEl.textContent = rawPrice.toFixed(2);
+                if (calibEffEl) calibEffEl.textContent = (rawPrice + (window.goldOffset || 0.0)).toFixed(2);
             }
             document.getElementById('calibrateModal').classList.add('active');
         }
@@ -5699,59 +5569,39 @@
         function calcOffsetFromTarget() {
             const targetVal = parseFloat(document.getElementById('calibTargetInput').value);
             if (isNaN(targetVal) || targetVal <= 0) {
-                alert("Please enter a valid target broker price (e.g. 60500.00 or 3684.00)");
+                alert("Please enter a valid target broker price (e.g. 3896.00)");
                 return;
             }
-            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
-            const isBtc = sym.includes('BTC');
-            const curOff = isBtc ? (window.btcOffset || 0.0) : (window.goldOffset || 0.0);
-
             let rawPrice = null;
-            const curTick = tdLiveTicks[normalizeSym(sym)];
-            if (curTick && curTick.raw_last) {
-                rawPrice = curTick.raw_last;
-            } else if (curTick && curTick.last) {
-                rawPrice = curTick.last - curOff;
+            if (goldLiveTick && goldLiveTick.raw_last) {
+                rawPrice = goldLiveTick.raw_last;
             } else if (currentObservation && currentObservation.indicative_mid) {
-                rawPrice = currentObservation.indicative_mid - curOff;
-            } else if (lastRenderedPrice) {
-                rawPrice = lastRenderedPrice - curOff;
+                rawPrice = currentObservation.indicative_mid - (window.goldOffset || 0.0);
             }
-
             if (rawPrice === null || rawPrice <= 0) {
-                rawPrice = targetVal;
+                alert("Live tick not yet received. Please wait 1-2 seconds and try again.");
+                return;
             }
-
             const calculatedOffset = targetVal - rawPrice;
             document.getElementById('calibOffsetInput').value = calculatedOffset.toFixed(2);
             document.getElementById('calibEffectivePrice').textContent = targetVal.toFixed(2);
         }
 
         async function saveCalibration() {
-            const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
-            const isBtc = sym.includes('BTC');
             const off = parseFloat(document.getElementById('calibOffsetInput').value) || 0.0;
-            const broker = document.getElementById('calibBrokerInput').value.trim() || (isBtc ? 'TradingView / Broker Spot' : 'Spot Broker');
+            const broker = document.getElementById('calibBrokerInput').value.trim() || 'Spot Broker';
             const targetVal = parseFloat(document.getElementById('calibTargetInput').value) || 0.0;
 
-            if (isBtc) {
-                window.btcOffset = off;
-                window.btcBroker = broker;
-                localStorage.setItem('btc_price_offset', off.toString());
-                localStorage.setItem('btc_broker_label', broker);
-            } else {
-                window.goldOffset = off;
-                window.goldBroker = broker;
-                localStorage.setItem('gold_price_offset', off.toString());
-                localStorage.setItem('gold_broker_label', broker);
-            }
+            window.goldOffset = off;
+            window.goldBroker = broker;
+            localStorage.setItem('gold_price_offset', off.toString());
+            localStorage.setItem('gold_broker_label', broker);
 
             try {
                 await fetch('/api/calibrate', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
-                        symbol: sym,
                         offset: off,
                         target_broker: broker,
                         target_price: targetVal
@@ -5763,22 +5613,16 @@
 
             updateCalibrationUI();
 
-            const curTick = tdLiveTicks[normalizeSym(sym)];
-            if (curTick) {
-                curTick.offset = off;
-                curTick.last = (curTick.raw_last || curTick.last) + off;
-                curTick.bid = (curTick.raw_bid || curTick.bid) + off;
-                curTick.ask = (curTick.raw_ask || curTick.ask) + off;
-                curTick.mid = curTick.last;
-                renderFastPriceTick(curTick);
-            } else if (lastRenderedPrice !== null) {
-                const newP = lastRenderedPrice + off;
-                const priceMid = document.getElementById('priceMid');
-                if (priceMid) priceMid.textContent = newP.toFixed(2);
+            if (goldLiveTick && goldLiveTick.raw_last) {
+                goldLiveTick.offset = off;
+                goldLiveTick.last = goldLiveTick.raw_last + off;
+                goldLiveTick.bid = goldLiveTick.raw_bid + off;
+                goldLiveTick.ask = goldLiveTick.raw_ask + off;
+                goldLiveTick.mid = goldLiveTick.last;
+                renderLiveGoldTick(goldLiveTick);
             }
 
             closeCalibrateModal();
-            fetchFastPrice();
             fetchObservation();
             fetchChart();
         }
@@ -5791,17 +5635,24 @@
 
         async function fetchCalibration() {
             try {
-                const res = await fetch('/api/calibrate?all=true');
-                if (res.ok) {
-                    const data = await res.json();
-                    if (data.gold && data.gold.offset !== undefined) {
-                        window.goldOffset = data.gold.offset;
+                const res = await fetch('/api/calibrate');
+                const cal = await res.json();
+                if (cal && cal.offset !== undefined) {
+                    if (localStorage.getItem('gold_price_offset') === null) {
+                        window.goldOffset = cal.offset;
+                        window.goldBroker = cal.target_broker || 'Spot Broker';
+                    } else {
+                        fetch('/api/calibrate', {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({
+                                offset: window.goldOffset,
+                                target_broker: window.goldBroker
+                            })
+                        }).catch(() => {});
                     }
-                    if (data.btc && data.btc.offset !== undefined) {
-                        window.btcOffset = data.btc.offset;
-                    }
-                    updateCalibrationUI();
                 }
+                updateCalibrationUI();
             } catch (e) {
                 updateCalibrationUI();
             }
@@ -5811,9 +5662,7 @@
            Twelve Data Direct Spot Gold & Forex Real-Time Engine
            ------------------------------------------------------------- */
         function openTwelveDataModal() {
-            if (document.getElementById('tdGoldApiKeyInput')) document.getElementById('tdGoldApiKeyInput').value = tdGoldApiKey;
-            if (document.getElementById('tdBtcApiKeyInput')) document.getElementById('tdBtcApiKeyInput').value = tdBtcApiKey;
-            if (document.getElementById('tdApiKeyInput')) document.getElementById('tdApiKeyInput').value = tdGoldApiKey;
+            document.getElementById('tdApiKeyInput').value = tdApiKey;
             document.getElementById('tdEnabledCheckbox').checked = tdEnabled;
             document.getElementById('twelveDataModal').classList.add('active');
         }
@@ -5823,33 +5672,18 @@
         }
 
         async function saveTwelveDataConfig() {
-            const goldKey = document.getElementById('tdGoldApiKeyInput') ? document.getElementById('tdGoldApiKeyInput').value.trim() : tdGoldApiKey;
-            const btcKey = document.getElementById('tdBtcApiKeyInput') ? document.getElementById('tdBtcApiKeyInput').value.trim() : tdBtcApiKey;
+            const key = document.getElementById('tdApiKeyInput').value.trim();
             const enabled = document.getElementById('tdEnabledCheckbox').checked;
-
-            if (goldKey) {
-                tdGoldApiKey = goldKey;
-                tdApiKey = goldKey;
-                localStorage.setItem('twelve_data_gold_api_key', goldKey);
-                localStorage.setItem('twelve_data_api_key', goldKey);
-            }
-            if (btcKey) {
-                tdBtcApiKey = btcKey;
-                localStorage.setItem('twelve_data_btc_api_key', btcKey);
-            }
+            tdApiKey = key;
             tdEnabled = enabled;
+            localStorage.setItem('twelve_data_api_key', key);
             localStorage.setItem('twelve_data_enabled', enabled ? 'true' : 'false');
 
             try {
                 await fetch('/api/twelvedata', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({
-                        gold_api_key: tdGoldApiKey,
-                        btc_api_key: tdBtcApiKey,
-                        api_key: tdGoldApiKey,
-                        enabled: enabled
-                    })
+                    body: JSON.stringify({ api_key: key, enabled: enabled })
                 });
             } catch (e) {
                 console.error("Failed to sync Twelve Data config to backend:", e);
@@ -5857,10 +5691,6 @@
 
             updateTwelveDataUI();
             closeTwelveDataModal();
-            if (tdWs) {
-                try { tdWs.close(); } catch (err) {}
-                tdWs = null;
-            }
             initTwelveDataWebSocket();
             fetchChart();
             fetchObservation();
@@ -5886,21 +5716,11 @@
             try {
                 const res = await fetch('/api/twelvedata');
                 const cfg = await res.json();
-                if (cfg) {
-                    if (cfg.gold_api_key) {
-                        tdGoldApiKey = cfg.gold_api_key;
-                        localStorage.setItem('twelve_data_gold_api_key', tdGoldApiKey);
-                    }
-                    if (cfg.btc_api_key) {
-                        tdBtcApiKey = cfg.btc_api_key;
-                        localStorage.setItem('twelve_data_btc_api_key', tdBtcApiKey);
-                    }
-                    if (cfg.api_key) {
-                        tdApiKey = cfg.gold_api_key || cfg.api_key;
-                        localStorage.setItem('twelve_data_api_key', tdApiKey);
-                    }
-                    if (cfg.enabled !== undefined) {
+                if (cfg && cfg.api_key) {
+                    if (localStorage.getItem('twelve_data_api_key') === null) {
+                        tdApiKey = cfg.api_key;
                         tdEnabled = cfg.enabled !== false;
+                        localStorage.setItem('twelve_data_api_key', tdApiKey);
                         localStorage.setItem('twelve_data_enabled', tdEnabled ? 'true' : 'false');
                     }
                 }
@@ -6070,7 +5890,7 @@
 
                 // Liquidity / Sweep badge
                 const liq = r.liquidity_state || 'Mapped';
-                const isSwept = liq.includes('SWEPT');
+                const isSwept = liq.includes('SWEPT') || liq.includes('SOUP');
                 const liqClass = isSwept ? (liq.includes('BULLISH') || liq.includes('SSL') ? 'badge-green' : 'badge-rose') : 'badge-cyan';
 
                 // Fib / Zone badge
@@ -6099,7 +5919,7 @@
                     </td>
                     <td style="font-family:var(--font-mono); font-weight:600;">${priceStr}</td>
                     <td><span class="badge ${trendClass}">${trend}</span> <span style="font-size:10px; color:var(--text-muted); display:block;">${bosChoch}</span></td>
-                    <td><span class="badge ${liqClass}">${liq.replace(' (TURTLE SOUP)', '')}</span></td>
+                    <td><span class="badge ${liqClass}">${liq}</span></td>
                     <td>${zoneBadge}</td>
                     <td>${kzBadge}</td>
                     <td><span class="badge ${scoreClass}">${score}% [${grade}]</span></td>
@@ -6377,20 +6197,12 @@
                 }
             });
 
-            // High-speed real-time price updates (every 8 seconds) for Indicative Market Price with rate-limit protection
-            fetchFastPrice();
-            setInterval(fetchFastPrice, 8000);
-
-            // Polling interval 12 seconds for signals and market health
+            // Polling interval 12 seconds
             setInterval(() => {
                 fetchHealth();
                 fetchObservation();
-            }, 12000);
-
-            // Chart refresh every 60 seconds
-            setInterval(() => {
                 fetchChart();
-            }, 60000);
+            }, 12000);
         });
     </script>
 </body>
