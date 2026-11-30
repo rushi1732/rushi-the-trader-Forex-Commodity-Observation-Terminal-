@@ -2363,12 +2363,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         </div>
                     </div>
 
-                    <!-- 7-Strategy Institutional Signal Deep Dive Explanation Panel -->
+                    <!-- 8-Strategy Institutional Signal Deep Dive Explanation Panel -->
                     <div id="matrixStrategiesPanel" class="matrix-strategies-panel panel-wait">
                         <div class="strategies-panel-header">
                             <span class="strategies-panel-title">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-                                🎯 ७ संस्थात्मक स्ट्रॅटेजींचे सखोल विश्लेषण (7-Strategy Institutional Signal Deep Dive)
+                                ८ संस्थात्मक स्ट्रॅटेजींचे सखोल विश्लेषण (8-Strategy Institutional Signal Deep Dive)
                             </span>
                             <span id="matrixStrategiesSignalBadge" class="badge badge-amber">WAITING FOR CONFLUENCE</span>
                         </div>
@@ -2377,7 +2377,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         </div>
                     </div>
 
-                    <!-- 7-Pillar Institutional Strategy Verification Checklist -->
+                    <!-- 8-Pillar Institutional Strategy Verification Checklist -->
                     <div class="checklist-grid">
                         <!-- Pillar 1: SMC Market Structure -->
                         <div class="check-card">
@@ -2476,6 +2476,20 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                 Trend Continuation (Price HL / RSI LL or LH / HH)
                             </div>
                         </div>
+
+                        <!-- Pillar 8: Liquidity Heatmap (Stop Clusters & Magnets) -->
+                        <div class="check-card">
+                            <div class="check-card-header">
+                                <span class="check-card-title">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+                                    8. Liquidity Heatmap
+                                </span>
+                                <span id="chkHeatmapStatus" class="badge badge-amber">HEATMAP ACTIVE</span>
+                            </div>
+                            <div id="chkHeatmapDetail" class="check-card-detail">
+                                BSL / SSL stop-loss clusters & price magnets (Gold / BTC)
+                            </div>
+                        </div>
                     </div>
 
                     <!-- Key Strategy Decision Levels -->
@@ -2497,6 +2511,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div class="level-metric">
                             <span class="level-metric-label">Liquidity Targets (BSL / SSL)</span>
                             <span id="matrixLevelLiq" class="level-metric-val" style="color:var(--accent-blue); font-size:12px;">--</span>
+                        </div>
+                        <div class="level-metric">
+                            <span class="level-metric-label">Liquidity Heatmap Magnet</span>
+                            <span id="matrixLevelHeatmap" class="level-metric-val" style="color:#f59e0b; font-size:12px;">--</span>
                         </div>
                         <div class="level-metric">
                             <span class="level-metric-label">Simulated Multi-Target R:R</span>
@@ -2530,6 +2548,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
                                 <strong style="color:var(--text-primary);">५. आरएसआय हिडन डायव्हर्जन्स (Trend Continuation):</strong>
                                 <p style="font-size:11px; margin-top:4px;">अपट्रेंडमध्ये किंमत <strong>Higher Low (HL)</strong> बनवते पण RSI <strong>Lower Low (LL)</strong> बनवतो, तेव्हा तो <strong>Hidden Bullish Divergence</strong> असतो (ट्रेंड चालू राहण्याचा मजबूत संकेत). डाऊनट्रेंडमध्ये किंमत <strong>Lower High (LH)</strong> आणि RSI <strong>Higher High (HH)</strong> बनवतो तेव्हा <strong>Hidden Bearish Divergence</strong> होतो.</p>
+                            </div>
+                            <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
+                                <strong style="color:var(--text-primary);">६. लिक्विडिटी हीटमॅप (Liquidity Heatmap):</strong>
+                                <p style="font-size:11px; margin-top:4px;">Gold आणि BTC मध्ये जिथे रीटेल ट्रेडर्सचे सर्वाधिक स्टॉपलॉस व पेंडिंग ऑर्डर्स साचतात, तिथे चार्टवर गडद केशरी (<strong>BSL Heat</strong>) किंवा निळसर (<strong>SSL Heat</strong>) पट्टे तयार होतात. हे हीट झोन्स किंमतीला मॅग्नेटप्रमाणे स्वतःकडे खेचतात.</p>
                             </div>
                         </div>
                     </details>
@@ -2571,6 +2593,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             <label class="legend-toggle" title="Toggle Buy-Side & Sell-Side Liquidity Sweeps">
                                 <input type="checkbox" id="toggleLiq" checked onchange="renderCanvasChart()">
                                 <span class="legend-color" style="background:#ec4899; border-top:1px dashed #ec4899;"></span> Liquidity Sweeps (BSL/SSL)
+                            </label>
+                            <label class="legend-toggle" title="Toggle Institutional Liquidity Heatmap Clusters">
+                                <input type="checkbox" id="toggleHeatmap" checked onchange="renderCanvasChart()">
+                                <span class="legend-color" style="background:linear-gradient(90deg, #f59e0b, #06b6d4);"></span> Liquidity Heatmap
                             </label>
                             <label class="legend-toggle" title="Toggle 9/21 Trend EMAs">
                                 <input type="checkbox" id="toggleEMA" checked onchange="renderCanvasChart()">
@@ -3815,7 +3841,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 }
             }
 
-            // 🎯 Render 7-Strategy Institutional Signal Deep Dive
+            // Render 8-Strategy Institutional Signal Deep Dive
             const stratPanel = document.getElementById('matrixStrategiesPanel');
             const stratBadge = document.getElementById('matrixStrategiesSignalBadge');
             const stratGrid = document.getElementById('matrixStrategiesGrid');
@@ -3871,6 +3897,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 const fibOte = fib.ote_sweet_spot ? Number(fib.ote_sweet_spot).toFixed(decimals) : (fib.fib_707 ? Number(fib.fib_707).toFixed(decimals) : '--');
                 const bslTargetStr = liq.bsl_target ? Number(liq.bsl_target).toFixed(decimals) : '--';
                 const sslTargetStr = liq.ssl_target ? Number(liq.ssl_target).toFixed(decimals) : '--';
+                const heatmap = data.liquidity_heatmap || liq.heatmap || {};
+                const hBsl = heatmap.hottest_bsl || null;
+                const hSsl = heatmap.hottest_ssl || null;
+                const hBslStr = hBsl ? `${Number(hBsl.mid_price).toFixed(decimals)} (${hBsl.intensity}%)` : bslTargetStr;
+                const hSslStr = hSsl ? `${Number(hSsl.mid_price).toFixed(decimals)} (${hSsl.intensity}%)` : sslTargetStr;
+                const bslHeatScore = heatmap.total_bsl_heat !== undefined ? heatmap.total_bsl_heat : 0;
+                const sslHeatScore = heatmap.total_ssl_heat !== undefined ? heatmap.total_ssl_heat : 0;
+                const magnetBias = heatmap.magnet_bias || 'BALANCED';
+                const magnetTargetStr = heatmap.magnet_target ? Number(heatmap.magnet_target).toFixed(decimals) : '--';
                 const curRsi = (div.rsi_current !== undefined) ? Number(div.rsi_current).toFixed(1) : (div.details && div.details.rsi_curr !== undefined ? Number(div.details.rsi_curr).toFixed(1) : '50.0');
                 const riskUsd = (autoSig.risk_usd !== undefined ? autoSig.risk_usd : 50.0).toFixed(2);
                 const slStr = autoSig.stop_loss ? Number(autoSig.stop_loss).toFixed(decimals) : '--';
@@ -3968,6 +4003,34 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             : (action === 'SELL'
                                 ? `चार्टवर किंमतीने लोअर हाय (LH) बनवला पण RSI वर गेला. हा <strong>Hidden Bearish Divergence</strong> सेलिंग प्रेशर टिकून असल्याचे आणि डाऊनट्रेंड चालू राहण्याचे स्पष्ट संकेत देतो.`
                                 : `RSI आणि प्राईस स्विंग्समधील छुपा डायव्हर्जन्स शोधण्याचे काम सुरू आहे. मोमेंटम आणि प्राईसमध्ये विसंगती येताच अलर्ट मिळेल.`)
+                    },
+                    // Strategy 8: Liquidity Heatmap (Stop Clusters & Magnet Zones)
+                    {
+                        num: '८',
+                        title: 'Liquidity Heatmap (Stop Clusters & Magnets)',
+                        statusClass: magnetBias === 'BULLISH_MAGNET' ? 'status-buy' : (magnetBias === 'BEARISH_MAGNET' ? 'status-sell' : 'status-wait'),
+                        badgeHtml: magnetBias === 'BULLISH_MAGNET'
+                            ? `<span class="badge badge-green">BULLISH MAGNET (${bslHeatScore}% HEAT)</span>`
+                            : (magnetBias === 'BEARISH_MAGNET'
+                                ? `<span class="badge badge-rose">BEARISH MAGNET (${sslHeatScore}% HEAT)</span>`
+                                : '<span class="badge badge-cyan">HEATMAP MAPPED</span>'),
+                        metric: `BSL Heat: ${hBslStr} | SSL Heat: ${hSslStr}`,
+                        extraHtml: `<div style="margin-top:2px;">
+                            <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--text-secondary); margin-bottom:3px; font-family:var(--font-mono);">
+                                <span style="color:#f59e0b;">BSL Heat: ${bslHeatScore}%</span>
+                                <span>Magnet: ${magnetTargetStr}</span>
+                                <span style="color:#06b6d4;">SSL Heat: ${sslHeatScore}%</span>
+                            </div>
+                            <div style="display:flex; height:5px; border-radius:3px; overflow:hidden; background:rgba(15,23,42,0.8); border:1px solid rgba(148,163,184,0.15);">
+                                <div style="width:${Math.max(8, Math.round((bslHeatScore / Math.max(1, bslHeatScore + sslHeatScore)) * 100))}%; background:linear-gradient(90deg, #f59e0b, #f97316);"></div>
+                                <div style="flex:1; background:linear-gradient(90deg, #06b6d4, #38bdf8);"></div>
+                            </div>
+                        </div>`,
+                        expl: magnetBias === 'BULLISH_MAGNET'
+                            ? `लिक्विडिटी हीटमॅपनुसार वरच्या बाजूला <strong>${hBslStr}</strong> येथे रिटेल ट्रेडर्सचे सर्वाधिक स्टॉपलॉस क्लस्टर्स (BSL Heat: ${bslHeatScore}%) साचले आहेत. मोठ्या संस्था भावाला या लिक्विडिटी मॅग्नेट (<strong>${magnetTargetStr}</strong>) कडे खेचून नेण्याची दाट शक्यता आहे.`
+                            : (magnetBias === 'BEARISH_MAGNET'
+                                ? `लिक्विडिटी हीटमॅपनुसार खालच्या बाजूला <strong>${hSslStr}</strong> येथे मोठे सेल-साइड लिक्विडिटी क्लस्टर्स (SSL Heat: ${sslHeatScore}%) तयार झाले आहेत. स्मार्ट मनी हे स्टॉप्स हंट करण्यासाठी किंमत <strong>${magnetTargetStr}</strong> कडे खेचू शकते.`
+                                : `सध्या वरच्या बाजूला (BSL Heat: ${bslHeatScore}%) आणि खालच्या बाजूला (SSL Heat: ${sslHeatScore}%) लिक्विडिटी संतुलित आहे. ज्या बाजूला दाट हीट क्लस्टर (75%+) तयार होईल, त्या दिशेने मोठा वेग (Expansion) येईल.`)
                     }
                 ];
 
@@ -3978,6 +4041,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             ${s.badgeHtml}
                         </div>
                         <div class="strat-card-metric">${s.metric}</div>
+                        ${s.extraHtml || ''}
                         <div class="strat-card-expl">${s.expl}</div>
                     </div>
                 `).join('');
@@ -4134,11 +4198,37 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 }
             }
 
+            // Pillar 8: Liquidity Heatmap (Stop Clusters & Price Magnets)
+            const hmData = data.liquidity_heatmap || liq.heatmap || {};
+            const chkHeatmapStatus = document.getElementById('chkHeatmapStatus');
+            const chkHeatmapDetail = document.getElementById('chkHeatmapDetail');
+            if (chkHeatmapStatus) {
+                const mBias = hmData.magnet_bias || 'BALANCED';
+                if (mBias === 'BULLISH_MAGNET') {
+                    chkHeatmapStatus.className = 'badge badge-green';
+                    chkHeatmapStatus.textContent = `BSL MAGNET (${hmData.total_bsl_heat || 0}%)`;
+                } else if (mBias === 'BEARISH_MAGNET') {
+                    chkHeatmapStatus.className = 'badge badge-rose';
+                    chkHeatmapStatus.textContent = `SSL MAGNET (${hmData.total_ssl_heat || 0}%)`;
+                } else {
+                    chkHeatmapStatus.className = 'badge badge-amber';
+                    chkHeatmapStatus.textContent = 'HEATMAP MAPPED';
+                }
+            }
+            if (chkHeatmapDetail) {
+                const hBsl = hmData.hottest_bsl;
+                const hSsl = hmData.hottest_ssl;
+                const bTxt = hBsl ? `BSL: ${Number(hBsl.mid_price).toFixed(decimals)} (${hBsl.intensity}%)` : 'BSL: --';
+                const sTxt = hSsl ? `SSL: ${Number(hSsl.mid_price).toFixed(decimals)} (${hSsl.intensity}%)` : 'SSL: --';
+                chkHeatmapDetail.textContent = `${bTxt} | ${sTxt}`;
+            }
+
             // Update Decision Level Metrics
             const lvlDemand = document.getElementById('matrixLevelDemand');
             const lvlSupply = document.getElementById('matrixLevelSupply');
             const lvlOte = document.getElementById('matrixLevelOte');
             const lvlLiq = document.getElementById('matrixLevelLiq');
+            const lvlHeatmap = document.getElementById('matrixLevelHeatmap');
             const lvlRR = document.getElementById('matrixLevelRR');
 
             if (lvlDemand) {
@@ -4154,6 +4244,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 const bslStr = liq.bsl_target ? liq.bsl_target.toFixed(decimals) : '--';
                 const sslStr = liq.ssl_target ? liq.ssl_target.toFixed(decimals) : '--';
                 lvlLiq.textContent = `BSL: ${bslStr} | SSL: ${sslStr}`;
+            }
+            if (lvlHeatmap) {
+                const hmTarget = hmData.magnet_target ? Number(hmData.magnet_target).toFixed(decimals) : '--';
+                const hmDir = hmData.magnet_bias === 'BULLISH_MAGNET' ? 'BSL' : (hmData.magnet_bias === 'BEARISH_MAGNET' ? 'SSL' : 'BAL');
+                lvlHeatmap.textContent = `${hmDir}: ${hmTarget} (B:${hmData.total_bsl_heat || 0}% / S:${hmData.total_ssl_heat || 0}%)`;
             }
             if (lvlRR) {
                 const riskUsd = autoSig.risk_usd || 50.0;
@@ -4308,7 +4403,46 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const showFVG = document.getElementById('toggleFVG') ? document.getElementById('toggleFVG').checked : true;
             const showFib = document.getElementById('toggleFib') ? document.getElementById('toggleFib').checked : true;
             const showLiq = document.getElementById('toggleLiq') ? document.getElementById('toggleLiq').checked : true;
+            const showHeatmap = document.getElementById('toggleHeatmap') ? document.getElementById('toggleHeatmap').checked : true;
             const showEMA = document.getElementById('toggleEMA') ? document.getElementById('toggleEMA').checked : true;
+
+            // Draw Liquidity Heatmap Bands (BSL Amber/Orange & SSL Cyan/Teal)
+            const heatmapObj = currentChartData.liquidity_heatmap || (currentChartData.liquidity && currentChartData.liquidity.heatmap) || null;
+            if (showHeatmap && heatmapObj && Array.isArray(heatmapObj.bands) && heatmapObj.bands.length) {
+                heatmapObj.bands.forEach(band => {
+                    const inten = band.intensity || 0;
+                    if (inten < 15) return;
+                    const yTop = yPrice(band.price_high);
+                    const yBot = yPrice(band.price_low);
+                    if (yBot < 0 || yTop > mainHeight) return;
+                    const clampedTop = Math.max(0, yTop);
+                    const clampedBot = Math.min(mainHeight, yBot);
+                    const bH = Math.max(2, clampedBot - clampedTop);
+                    const alpha = (0.04 + (inten / 100) * 0.26).toFixed(3);
+                    const isBsl = band.side === 'BSL';
+
+                    ctx.save();
+                    if (isBsl) {
+                        ctx.fillStyle = inten >= 70 ? `rgba(249, 115, 22, ${alpha})` : `rgba(245, 158, 11, ${alpha})`;
+                    } else {
+                        ctx.fillStyle = inten >= 70 ? `rgba(6, 182, 212, ${alpha})` : `rgba(56, 189, 248, ${alpha})`;
+                    }
+                    ctx.fillRect(0, clampedTop, priceWidth, bH);
+
+                    if (inten >= 50) {
+                        const barLen = Math.round((inten / 100) * 68);
+                        ctx.fillStyle = isBsl ? "rgba(249, 115, 22, 0.85)" : "rgba(6, 182, 212, 0.85)";
+                        ctx.fillRect(priceWidth - barLen, clampedTop, barLen, Math.max(2, bH * 0.65));
+                        if (inten >= 75) {
+                            ctx.font = "bold 8px JetBrains Mono, monospace";
+                            ctx.textAlign = "right";
+                            ctx.fillStyle = isBsl ? "#fdba74" : "#67e8f9";
+                            ctx.fillText(`HEAT ${inten}% ${band.side} ${Number(band.mid_price).toFixed(dec)}`, priceWidth - barLen - 4, clampedTop + Math.min(10, bH));
+                        }
+                    }
+                    ctx.restore();
+                });
+            }
 
             // Draw SMC Order Blocks (Demand & Supply Zones)
             if (showSMC && currentChartData.smc && currentChartData.smc.order_blocks) {
@@ -7340,6 +7474,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "smc": obs.get("smc"),
                     "fibonacci": obs.get("fibonacci"),
                     "liquidity": obs.get("liquidity"),
+                    "liquidity_heatmap": obs.get("liquidity_heatmap"),
                     "ict": obs.get("ict"),
                     "divergence": obs.get("divergence"),
                     "confluence_signal": obs.get("confluence_signal"),
@@ -7395,6 +7530,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "smc": obs.get("smc"),
                     "fibonacci": obs.get("fibonacci"),
                     "liquidity": obs.get("liquidity"),
+                    "liquidity_heatmap": obs.get("liquidity_heatmap"),
                     "ict": obs.get("ict"),
                     "divergence": obs.get("divergence"),
                     "auto_signal": obs.get("auto_signal"),

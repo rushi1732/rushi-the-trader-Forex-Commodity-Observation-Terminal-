@@ -12,7 +12,7 @@ Standard library only, Python 3.8+ compatible.
 
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime, timezone
-from .pairs import to_pips, get_pair_info
+from .pairs import to_pips, from_pips, get_pair_info
 
 
 def find_equal_highs_and_lows(
@@ -184,14 +184,15 @@ def analyze_liquidity(
     candles: List[Dict[str, Any]],
     symbol: str,
     asian_range: Optional[Dict[str, Any]] = None,
+    current_price: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Comprehensive liquidity pools and stop hunt analysis.
+    Comprehensive liquidity pools, stop hunt, and liquidity heatmap analysis.
     """
     if not candles:
         return {"status": "NO_DATA"}
 
-    current_price = candles[-1]["close"]
+    live_price = float(current_price if current_price is not None else candles[-1]["close"])
     eq_pools = find_equal_highs_and_lows(candles, symbol)
 
     # Key external liquidity levels
@@ -213,15 +214,23 @@ def analyze_liquidity(
     highs = [c["high"] for c in candles[-30:]]
     lows = [c["low"] for c in candles[-30:]]
 
-    bsl_pool = max(highs) if highs else current_price
-    ssl_pool = min(lows) if lows else current_price
+    bsl_pool = max(highs) if highs else live_price
+    ssl_pool = min(lows) if lows else live_price
 
-    dist_bsl_pips = to_pips(symbol, max(0.0, bsl_pool - current_price))
-    dist_ssl_pips = to_pips(symbol, max(0.0, current_price - ssl_pool))
+    dist_bsl_pips = to_pips(symbol, max(0.0, bsl_pool - live_price))
+    dist_ssl_pips = to_pips(symbol, max(0.0, live_price - ssl_pool))
+
+    heatmap = compute_liquidity_heatmap(
+        candles=candles,
+        symbol=symbol,
+        current_price=live_price,
+        asian_range=asian_range,
+        eq_pools=eq_pools,
+    )
 
     return {
         "status": "OK",
-        "current_price": current_price,
+        "current_price": live_price,
         "bsl_target": round(bsl_pool, 5),
         "ssl_target": round(ssl_pool, 5),
         "dist_bsl_pips": round(dist_bsl_pips, 1),
@@ -229,5 +238,217 @@ def analyze_liquidity(
         "equal_highs": eq_pools["eqh"],
         "equal_lows": eq_pools["eql"],
         "sweeps": sweep_analysis,
+        "heatmap": heatmap,
+    }
+
+
+def compute_liquidity_heatmap(
+    candles: List[Dict[str, Any]],
+    symbol: str,
+    current_price: Optional[float] = None,
+    asian_range: Optional[Dict[str, Any]] = None,
+    eq_pools: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    num_bins: int = 24,
+) -> Dict[str, Any]:
+    """
+    Computes an institutional Liquidity Heatmap across recent price levels.
+
+    Clusters resting Buy-Side Liquidity (BSL above price) and Sell-Side Liquidity
+    (SSL below price) using swing pivots, Equal Highs/Lows, session ranges,
+    wick rejections, relative volume weighting, and key psychological levels
+    tuned for Gold (XAU/USD), Bitcoin (BTC/USD), and FX pairs.
+    """
+    if not candles:
+        return {
+            "status": "NO_DATA",
+            "bands": [],
+            "hottest_bsl": None,
+            "hottest_ssl": None,
+            "top_bsl_clusters": [],
+            "top_ssl_clusters": [],
+            "magnet_bias": "BALANCED",
+            "magnet_target": current_price,
+            "total_bsl_heat": 0,
+            "total_ssl_heat": 0,
+            "imbalance_pct": 0.0,
+        }
+
+    subset = candles[-80:]
+    live_p = float(current_price if current_price is not None else subset[-1]["close"])
+    is_btc = "BTC" in symbol
+    is_gold = "XAU" in symbol
+    decimals = 2 if (is_btc or is_gold or "JPY" in symbol) else 5
+
+    raw_low = min(c["low"] for c in subset)
+    raw_high = max(c["high"] for c in subset)
+    span = max(raw_high - raw_low, from_pips(symbol, 20.0))
+    pad = span * 0.06
+    range_low = min(raw_low, live_p) - pad
+    range_high = max(raw_high, live_p) + pad
+    total_span = max(range_high - range_low, from_pips(symbol, 10.0))
+    bins = max(8, min(40, int(num_bins)))
+    bin_size = total_span / bins
+
+    avg_vol = sum(max(1.0, float(c.get("volume") or 1.0)) for c in subset) / max(1, len(subset))
+    raw_scores = [0.0] * bins
+    touch_counts = [0] * bins
+    vol_scores = [0.0] * bins
+
+    def _bin_index(price: float) -> int:
+        idx = int((price - range_low) / bin_size)
+        return max(0, min(bins - 1, idx))
+
+    def _add_heat(price: float, weight: float, vol_w: float = 1.0, is_touch: bool = True) -> None:
+        if price < range_low or price > range_high:
+            return
+        idx = _bin_index(price)
+        raw_scores[idx] += weight
+        vol_scores[idx] += weight * vol_w
+        if is_touch:
+            touch_counts[idx] += 1
+        if idx - 1 >= 0:
+            raw_scores[idx - 1] += weight * 0.25
+        if idx + 1 < bins:
+            raw_scores[idx + 1] += weight * 0.25
+
+    n = len(subset)
+    for i, c in enumerate(subset):
+        vol = max(1.0, float(c.get("volume") or avg_vol))
+        vol_w = min(2.5, max(0.6, vol / avg_vol)) if avg_vol > 0 else 1.0
+        recency_w = 0.75 + 0.5 * (i / max(1, n - 1))
+
+        # High and Low liquidity resting ticks (weighted by volume and recency)
+        _add_heat(float(c["high"]), 1.1 * vol_w * recency_w, vol_w=vol_w, is_touch=True)
+        _add_heat(float(c["low"]), 1.1 * vol_w * recency_w, vol_w=vol_w, is_touch=True)
+
+        # Swing High / Swing Low pivot stop clusters
+        if 1 <= i < n - 1:
+            if c["high"] > subset[i - 1]["high"] and c["high"] > subset[i + 1]["high"]:
+                _add_heat(float(c["high"]), 3.8 * vol_w * recency_w, vol_w=vol_w, is_touch=False)
+            if c["low"] < subset[i - 1]["low"] and c["low"] < subset[i + 1]["low"]:
+                _add_heat(float(c["low"]), 3.8 * vol_w * recency_w, vol_w=vol_w, is_touch=False)
+
+    # Equal Highs / Equal Lows high-density pool boost
+    if eq_pools is None:
+        eq_pools = find_equal_highs_and_lows(subset, symbol)
+    for eqh in (eq_pools.get("eqh") or []):
+        _add_heat(float(eqh["price"]), 5.5, vol_w=1.5, is_touch=False)
+    for eql in (eq_pools.get("eql") or []):
+        _add_heat(float(eql["price"]), 5.5, vol_w=1.5, is_touch=False)
+
+    # Asian session high / low liquidity magnet boost
+    if asian_range:
+        if asian_range.get("asian_high"):
+            _add_heat(float(asian_range["asian_high"]), 4.2, vol_w=1.4, is_touch=False)
+        if asian_range.get("asian_low"):
+            _add_heat(float(asian_range["asian_low"]), 4.2, vol_w=1.4, is_touch=False)
+
+    # Psychological round levels boost (Gold $10/$25, BTC $500/$1000)
+    psych_step = 500.0 if is_btc else (10.0 if is_gold else (0.50 if "JPY" in symbol else 0.0050))
+    for b_idx in range(bins):
+        b_low = range_low + b_idx * bin_size
+        b_high = b_low + bin_size
+        first_mult = int(b_low / psych_step)
+        for mult in (first_mult, first_mult + 1):
+            lvl = mult * psych_step
+            if b_low <= lvl <= b_high:
+                raw_scores[b_idx] += 2.0
+                break
+
+    max_raw = max(raw_scores) if raw_scores else 1.0
+    if max_raw <= 0:
+        max_raw = 1.0
+
+    bands: List[Dict[str, Any]] = []
+    for b_idx in range(bins):
+        b_low = range_low + b_idx * bin_size
+        b_high = b_low + bin_size
+        mid_p = (b_low + b_high) / 2.0
+        intensity = int(round((raw_scores[b_idx] / max_raw) * 100.0))
+        intensity = max(0, min(100, intensity))
+        side = "BSL" if mid_p >= live_p else "SSL"
+        if intensity >= 75:
+            pool_type = "CRITICAL"
+        elif intensity >= 50:
+            pool_type = "HIGH"
+        elif intensity >= 25:
+            pool_type = "MEDIUM"
+        else:
+            pool_type = "LOW"
+
+        dist_pips = round(to_pips(symbol, abs(mid_p - live_p)), 1)
+        bands.append({
+            "price_low": round(b_low, decimals),
+            "price_high": round(b_high, decimals),
+            "mid_price": round(mid_p, decimals),
+            "intensity": intensity,
+            "side": side,
+            "pool_type": pool_type,
+            "touches": touch_counts[b_idx],
+            "volume_score": round(vol_scores[b_idx], 2),
+            "distance_pips": dist_pips,
+        })
+
+    bsl_bands = [b for b in bands if b["side"] == "BSL"]
+    ssl_bands = [b for b in bands if b["side"] == "SSL"]
+
+    hottest_bsl = max(bsl_bands, key=lambda b: (b["intensity"], -b["distance_pips"])) if bsl_bands else None
+    hottest_ssl = max(ssl_bands, key=lambda b: (b["intensity"], -b["distance_pips"])) if ssl_bands else None
+
+    top_bsl_clusters = sorted(
+        [b for b in bsl_bands if b["intensity"] >= 20],
+        key=lambda b: b["intensity"],
+        reverse=True,
+    )[:3]
+    top_ssl_clusters = sorted(
+        [b for b in ssl_bands if b["intensity"] >= 20],
+        key=lambda b: b["intensity"],
+        reverse=True,
+    )[:3]
+
+    total_bsl_heat = int(round(
+        sum(b["intensity"] for b in top_bsl_clusters) / max(1, len(top_bsl_clusters))
+    )) if top_bsl_clusters else 0
+    total_ssl_heat = int(round(
+        sum(b["intensity"] for b in top_ssl_clusters) / max(1, len(top_ssl_clusters))
+    )) if top_ssl_clusters else 0
+
+    heat_sum = max(1, total_bsl_heat + total_ssl_heat)
+    imbalance_pct = round(((total_bsl_heat - total_ssl_heat) / heat_sum) * 100.0, 1)
+
+    if total_bsl_heat >= total_ssl_heat + 10 and hottest_bsl:
+        magnet_bias = "BULLISH_MAGNET"
+        magnet_target = hottest_bsl["mid_price"]
+    elif total_ssl_heat >= total_bsl_heat + 10 and hottest_ssl:
+        magnet_bias = "BEARISH_MAGNET"
+        magnet_target = hottest_ssl["mid_price"]
+    else:
+        magnet_bias = "BALANCED"
+        if hottest_bsl and hottest_ssl:
+            magnet_target = hottest_bsl["mid_price"] if hottest_bsl["intensity"] >= hottest_ssl["intensity"] else hottest_ssl["mid_price"]
+        elif hottest_bsl:
+            magnet_target = hottest_bsl["mid_price"]
+        elif hottest_ssl:
+            magnet_target = hottest_ssl["mid_price"]
+        else:
+            magnet_target = round(live_p, decimals)
+
+    return {
+        "status": "OK",
+        "symbol": symbol,
+        "current_price": round(live_p, decimals),
+        "range_low": round(range_low, decimals),
+        "range_high": round(range_high, decimals),
+        "bin_size": round(bin_size, decimals),
+        "bands": bands,
+        "hottest_bsl": hottest_bsl,
+        "hottest_ssl": hottest_ssl,
+        "top_bsl_clusters": top_bsl_clusters,
+        "top_ssl_clusters": top_ssl_clusters,
+        "total_bsl_heat": total_bsl_heat,
+        "total_ssl_heat": total_ssl_heat,
+        "imbalance_pct": imbalance_pct,
+        "magnet_bias": magnet_bias,
+        "magnet_target": magnet_target,
     }
 

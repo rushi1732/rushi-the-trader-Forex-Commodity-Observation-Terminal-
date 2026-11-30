@@ -140,6 +140,61 @@ class TestInstitutionalEngines(unittest.TestCase):
         self.assertEqual(sig["action"], "NEUTRAL")
         self.assertFalse(sig["is_in_entry_zone"])
 
+    def test_liquidity_heatmap_gold_and_btc(self):
+        """Liquidity Heatmap maps BSL/SSL stop clusters cleanly for Gold (XAU/USD) and Bitcoin (BTC/USD)."""
+        gold_candles = []
+        btc_candles = []
+        base_ts = 1794800000
+        for i in range(45):
+            g_base = 3650.0 + (i % 6) * 2.5
+            gold_candles.append({
+                "timestamp": base_ts + i * 300,
+                "open": g_base,
+                "high": g_base + (5.0 if i in (10, 22, 34) else 1.8),
+                "low": g_base - (4.5 if i in (15, 28) else 1.5),
+                "close": g_base + 0.5,
+                "volume": 2500 if i in (10, 22, 34) else 1000,
+            })
+            b_base = 59200.0 + (i % 6) * 80.0
+            btc_candles.append({
+                "timestamp": base_ts + i * 300,
+                "open": b_base,
+                "high": b_base + (240.0 if i in (12, 24, 36) else 70.0),
+                "low": b_base - (220.0 if i in (18, 30) else 65.0),
+                "close": b_base + 20.0,
+                "volume": 3200 if i in (12, 24, 36) else 1100,
+            })
+
+        gold_liq = analyze_liquidity(gold_candles, symbol="XAU/USD", current_price=3655.0)
+        btc_liq = analyze_liquidity(btc_candles, symbol="BTC/USD", current_price=59350.0)
+
+        for res in (gold_liq, btc_liq):
+            self.assertEqual(res.get("status"), "OK")
+            hm = res.get("heatmap")
+            self.assertIsNotNone(hm)
+            self.assertEqual(hm.get("status"), "OK")
+            self.assertTrue(len(hm.get("bands", [])) >= 8)
+            self.assertIn(hm.get("magnet_bias"), ("BULLISH_MAGNET", "BEARISH_MAGNET", "BALANCED"))
+            self.assertIsNotNone(hm.get("hottest_bsl"))
+            self.assertIsNotNone(hm.get("hottest_ssl"))
+            for band in hm["bands"]:
+                self.assertGreaterEqual(band["intensity"], 0)
+                self.assertLessEqual(band["intensity"], 100)
+                self.assertIn(band["side"], ("BSL", "SSL"))
+
+    def test_dashboard_and_html_include_8th_strategy_liquidity_heatmap(self):
+        """Ensure 8th Strategy Liquidity Heatmap is present across index.html, public/index.html, and dashboard.py."""
+        import os
+        root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        for rel_path in ("index.html", os.path.join("public", "index.html"), os.path.join("forex", "dashboard.py")):
+            full_path = os.path.join(root_dir, rel_path)
+            with open(full_path, encoding="utf-8") as fh:
+                content = fh.read()
+            self.assertIn("8-Strategy Institutional Signal Deep Dive", content)
+            self.assertIn("Liquidity Heatmap", content)
+            self.assertIn("toggleHeatmap", content)
+            self.assertIn("chkHeatmapStatus", content)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1317,6 +1317,7 @@ def observe_pair(
         "smc": confluence_sig.get("components", {}).get("smc"),
         "fibonacci": confluence_sig.get("components", {}).get("fibonacci"),
         "liquidity": confluence_sig.get("components", {}).get("liquidity"),
+        "liquidity_heatmap": (confluence_sig.get("components", {}).get("liquidity") or {}).get("heatmap"),
         "ict": confluence_sig.get("components", {}).get("ict"),
         "divergence": confluence_sig.get("components", {}).get("divergence"),
         "paper_simulation": paper_simulation,

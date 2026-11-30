@@ -126,7 +126,7 @@ def evaluate_confluence_signal(
     # 1. Component Analyses
     smc_data = analyze_smc(candles, current_price=current_price)
     fib_data = analyze_fibonacci(candles, current_price=current_price)
-    liq_data = analyze_liquidity(candles, symbol=canon, asian_range=asian_range)
+    liq_data = analyze_liquidity(candles, symbol=canon, asian_range=asian_range, current_price=current_price)
     ict_data = analyze_ict(candles, symbol=canon, now_et=now_et, asian_range=asian_range)
 
     # 2. Bullish vs Bearish Confluence Scoring
@@ -360,6 +360,21 @@ def evaluate_confluence_signal(
             bearish_score += 25
             desc = latest_sw.get("description", "Buy-Side Liquidity Swept (Stop Hunt)")
             bearish_factors.append(f"[LIQUIDITY HUNT] {desc}")
+
+    # Factor E2: Liquidity Heatmap (BSL/SSL Stop Cluster Magnets - Informational Context)
+    heatmap = liq_data.get("heatmap", {})
+    if heatmap.get("status") == "OK":
+        magnet_bias = heatmap.get("magnet_bias", "BALANCED")
+        hottest_bsl = heatmap.get("hottest_bsl")
+        hottest_ssl = heatmap.get("hottest_ssl")
+        if magnet_bias == "BULLISH_MAGNET" and hottest_bsl:
+            bullish_factors.append(
+                f"[LIQUIDITY HEATMAP] Strong BSL Magnet Cluster at {hottest_bsl['mid_price']} (Heat: {hottest_bsl['intensity']}%)"
+            )
+        elif magnet_bias == "BEARISH_MAGNET" and hottest_ssl:
+            bearish_factors.append(
+                f"[LIQUIDITY HEATMAP] Strong SSL Magnet Cluster at {hottest_ssl['mid_price']} (Heat: {hottest_ssl['intensity']}%)"
+            )
 
     # Factor F: ICT Session & Killzones
     kz_data = ict_data.get("killzones", {})
