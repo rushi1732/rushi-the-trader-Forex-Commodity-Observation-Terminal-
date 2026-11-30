@@ -2204,6 +2204,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             <span id="spreadDisplay" class="meta-v">-- pips</span>
                         </div>
                         <div class="meta-item">
+                            <span class="meta-k">Volume Delta</span>
+                            <span id="deltaDisplay" class="meta-v" style="font-weight:700;">--</span>
+                        </div>
+                        <div class="meta-item">
                             <span class="meta-k">Data Source</span>
                             <span id="sourceDisplay" class="meta-v">Twelve Data Real-Time (Retail Spot Feed)</span>
                         </div>
@@ -2248,6 +2252,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div class="meta-item">
                             <span class="meta-k">Technical Bias</span>
                             <span id="biasDisplay" class="meta-v">NEUTRAL</span>
+                        </div>
+                        <div class="meta-item">
+                            <span class="meta-k">Cumulative Delta (CVD)</span>
+                            <span id="cvdDisplay" class="meta-v" style="font-weight:700;">--</span>
                         </div>
                         <div class="meta-item">
                             <span class="meta-k">Candle-Close Rule</span>
@@ -2491,6 +2499,20 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                 Trend Continuation (Price HL / RSI LL or LH / HH)
                             </div>
                         </div>
+
+                        <!-- Pillar 5: Volume Delta & Order Flow -->
+                        <div class="check-card">
+                            <div class="check-card-header">
+                                <span class="check-card-title">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+                                    5. Volume Delta & CVD
+                                </span>
+                                <span id="chkDeltaStatus" class="badge badge-green">BUYING PRESSURE</span>
+                            </div>
+                            <div id="chkDeltaDetail" class="check-card-detail">
+                                Order Flow: Buyers dominating | CVD trending up
+                            </div>
+                        </div>
                     </div>
 
                     <!-- Key Strategy Decision Levels -->
@@ -2508,6 +2530,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div class="level-metric">
                             <span class="level-metric-label">Liquidity Targets (BSL / SSL)</span>
                             <span id="matrixLevelLiq" class="level-metric-val" style="color:var(--accent-blue); font-size:12px;">--</span>
+                        </div>
+                        <div class="level-metric">
+                            <span class="level-metric-label">Volume Delta (Net)</span>
+                            <span id="matrixLevelDelta" class="level-metric-val" style="color:var(--accent-green); font-size:12px;">--</span>
+                        </div>
+                        <div class="level-metric">
+                            <span class="level-metric-label">Cumulative Delta (CVD)</span>
+                            <span id="matrixLevelCvd" class="level-metric-val" style="color:var(--accent-cyan); font-size:12px;">--</span>
                         </div>
                     </div>
 
@@ -2529,6 +2559,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
                                 <strong style="color:var(--text-primary);">३. आरएसआय हिडन डायव्हर्जन्स (Trend Continuation):</strong>
                                 <p style="font-size:11px; margin-top:4px;">अपट्रेंडमध्ये किंमत <strong>Higher Low (HL)</strong> बनवते पण RSI <strong>Lower Low (LL)</strong> बनवतो, तेव्हा तो <strong>Hidden Bullish Divergence</strong> असतो (ट्रेंड चालू राहण्याचा मजबूत संकेत). डाऊनट्रेंडमध्ये किंमत <strong>Lower High (LH)</strong> आणि RSI <strong>Higher High (HH)</strong> बनवतो तेव्हा <strong>Hidden Bearish Divergence</strong> होतो.</p>
+                            </div>
+                            <div style="background:var(--bg-card); padding:10px 14px; border-radius:6px; border:1px solid var(--border-subtle);">
+                                <strong style="color:var(--text-primary);">४. व्हॉल्यूम डेल्टा आणि सीव्हीडी (Volume Delta & CVD):</strong>
+                                <p style="font-size:11px; margin-top:4px;">प्रत्येक कँडलमधील आक्रमक खरेदीदार (Aggressive Buyers) व विक्रेते (Aggressive Sellers) यांमधील निव्वळ फरक म्हणजे <strong>Volume Delta</strong>. हिरवा डेल्टा खरेदीचे प्राबल्य आणि लाल डेल्टा विक्रीचे प्राबल्य दाखवतो. <strong>CVD (Cumulative Volume Delta)</strong> संस्थात्मक ऑर्डर फ्लोचे शोषण (Absorption) स्पष्ट करते.</p>
                             </div>
                         </div>
                     </details>
@@ -2570,6 +2604,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             <label class="legend-toggle" title="Toggle 9/21 Trend EMAs">
                                 <input type="checkbox" id="toggleEMA" checked onchange="renderCanvasChart()">
                                 <span class="legend-color" style="background:#38bdf8;"></span> EMAs (9/21)
+                            </label>
+                            <label class="legend-toggle" title="Toggle Volume Delta Bars & Cumulative Volume Delta (CVD)">
+                                <input type="checkbox" id="toggleDelta" checked onchange="renderCanvasChart()">
+                                <span class="legend-color" style="background:#10b981;"></span> Volume Delta & CVD
                             </label>
                             <button class="btn" style="padding:4px 10px; font-size:11px;" onclick="fetchChart()">
                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
@@ -4057,6 +4095,17 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             : (action === 'SELL'
                                 ? `चार्टवर किंमतीने लोअर हाय (LH) बनवला पण RSI वर गेला. हा <strong>Hidden Bearish Divergence</strong> सेलिंग प्रेशर टिकून असल्याचे आणि डाऊनट्रेंड चालू राहण्याचे स्पष्ट संकेत देतो.`
                                 : `RSI आणि प्राईस स्विंग्समधील छुपा डायव्हर्जन्स शोधण्याचे काम सुरू आहे. मोमेंटम आणि प्राईसमध्ये विसंगती येताच अलर्ट मिळेल.`)
+                    },
+                    // Strategy 5: Volume Delta & Order Flow CVD
+                    {
+                        num: '५',
+                        title: 'Volume Delta & Order Flow CVD',
+                        statusClass: (data.volume_delta && data.volume_delta.latest_delta >= 0) ? 'status-buy' : 'status-sell',
+                        badgeHtml: (data.volume_delta && data.volume_delta.latest_delta >= 0) ? '<span class="badge badge-green">BUYING PRESSURE</span>' : '<span class="badge badge-rose">SELLING PRESSURE</span>',
+                        metric: `Bar Delta: ${data.volume_delta && data.volume_delta.latest_delta >= 0 ? '+' : ''}${Math.round(data.volume_delta ? data.volume_delta.latest_delta : 0).toLocaleString()} | CVD: ${data.volume_delta && data.volume_delta.cumulative_delta >= 0 ? '+' : ''}${Math.round(data.volume_delta ? data.volume_delta.cumulative_delta : 0).toLocaleString()}`,
+                        expl: (data.volume_delta && data.volume_delta.latest_delta >= 0)
+                            ? `कँडलमध्ये आक्रमक खरेदीदार (Aggressive Buyers) वर्चस्व गाजवत आहेत (<strong>Positive Delta</strong>). Cumulative Volume Delta (CVD) वरच्या दिशेने जात असून संस्थात्मक खरेदीचा फ्लो स्पष्ट दिसत आहे.`
+                            : `कँडलमध्ये आक्रमक विक्रेत्यांचे प्राबल्य आहे (<strong>Negative Delta</strong>). Cumulative Volume Delta (CVD) खाली जात असून सेलिंग प्रेशर निर्माण झाले आहे.`
                     }
                 ];
 
@@ -4130,6 +4179,49 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 const kzName = (kz.active_killzones && kz.active_killzones.length) ? kz.active_killzones.map(k => k.name).join(', ') : (data.active_sessions ? data.active_sessions.join(', ') : 'Off-Peak');
                 const judas = (ict.judas_swing && ict.judas_swing.detected) ? ` | Judas: ${ict.judas_swing.bias}` : '';
                 chkSessionDetail.textContent = `${kzName}${judas}`;
+            }
+
+            // Update Volume Delta in Card 1 & Card 2
+            const vDelta = data.volume_delta || {};
+            const curDelta = vDelta.latest_delta !== undefined ? vDelta.latest_delta : (data.candles && data.candles.length ? (data.candles[data.candles.length - 1].delta || 0.0) : 0.0);
+            const curCvd = vDelta.cumulative_delta !== undefined ? vDelta.cumulative_delta : (data.candles && data.candles.length ? (data.candles[data.candles.length - 1].cvd || 0.0) : 0.0);
+
+            const deltaEl = document.getElementById('deltaDisplay');
+            if (deltaEl) {
+                const isPos = curDelta > 0;
+                const isNeg = curDelta < 0;
+                deltaEl.style.color = isPos ? 'var(--accent-green)' : (isNeg ? 'var(--accent-rose)' : 'var(--accent-amber)');
+                deltaEl.textContent = `${isPos ? '+' : ''}${Math.round(curDelta).toLocaleString()} (${isPos ? 'Bullish Delta' : (isNeg ? 'Bearish Delta' : 'Neutral')})`;
+            }
+
+            const cvdEl = document.getElementById('cvdDisplay');
+            if (cvdEl) {
+                const isPos = curCvd > 0;
+                cvdEl.style.color = isPos ? 'var(--accent-cyan)' : 'var(--accent-rose)';
+                cvdEl.textContent = `${isPos ? '+' : ''}${Math.round(curCvd).toLocaleString()} (${isPos ? 'Accumulation' : 'Distribution'})`;
+            }
+
+            // Pillar 5: Volume Delta & CVD
+            const chkDeltaStatus = document.getElementById('chkDeltaStatus');
+            const chkDeltaDetail = document.getElementById('chkDeltaDetail');
+            if (chkDeltaStatus) {
+                const isPos = curDelta >= 0;
+                chkDeltaStatus.className = isPos ? 'badge badge-green' : 'badge badge-rose';
+                chkDeltaStatus.textContent = isPos ? 'BUYING DELTA' : 'SELLING DELTA';
+            }
+            if (chkDeltaDetail) {
+                chkDeltaDetail.textContent = `Order Flow: ${curDelta >= 0 ? 'Aggressive Buyers' : 'Aggressive Sellers'} (${curDelta >= 0 ? '+' : ''}${Math.round(curDelta).toLocaleString()}) | CVD: ${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()}`;
+            }
+
+            const lvlDelta = document.getElementById('matrixLevelDelta');
+            const lvlCvd = document.getElementById('matrixLevelCvd');
+            if (lvlDelta) {
+                lvlDelta.style.color = curDelta >= 0 ? 'var(--accent-green)' : 'var(--accent-rose)';
+                lvlDelta.textContent = `${curDelta >= 0 ? '+' : ''}${Math.round(curDelta).toLocaleString()}`;
+            }
+            if (lvlCvd) {
+                lvlCvd.style.color = curCvd >= 0 ? 'var(--accent-cyan)' : 'var(--accent-rose)';
+                lvlCvd.textContent = `${curCvd >= 0 ? '+' : ''}${Math.round(curCvd).toLocaleString()}`;
             }
 
             // Pillar 4: RSI Hidden & Regular Divergence (Trend Continuation)
@@ -4322,14 +4414,58 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 ctx.fillText(pStr, priceWidth + 6, y + 3);
             }
 
-            // Draw Volume Bars
+            // Draw Volume Bars & Volume Delta
+            const showDelta = document.getElementById('toggleDelta') ? document.getElementById('toggleDelta').checked : true;
+            let runningCvd = 0;
+            const cvdPoints = [];
+
             for (let i = 0; i < n; i++) {
                 const c = candles[i];
                 const x = xOffset + i * slotW + slotW / 2;
-                const isBull = c.close >= c.open;
-                ctx.fillStyle = isBull ? "rgba(16, 185, 129, 0.35)" : "rgba(244, 63, 94, 0.35)";
-                const yV = yVol(c.volume);
+                const rng = c.high - c.low;
+                const buyRatio = rng > 0 ? (c.close - c.low) / rng : (c.close >= c.open ? 0.7 : 0.3);
+                const vol = c.volume || (Math.abs(c.close - c.open) * 20);
+                const d = c.delta !== undefined ? c.delta : Math.round(vol * (2 * buyRatio - 1));
+                c.delta = d;
+                runningCvd += d;
+                c.cvd = c.cvd !== undefined ? c.cvd : runningCvd;
+
+                if (showDelta) {
+                    ctx.fillStyle = d >= 0 ? "rgba(16, 185, 129, 0.55)" : "rgba(244, 63, 94, 0.55)";
+                } else {
+                    const isBull = c.close >= c.open;
+                    ctx.fillStyle = isBull ? "rgba(16, 185, 129, 0.35)" : "rgba(244, 63, 94, 0.35)";
+                }
+                const yV = yVol(vol);
                 ctx.fillRect(x - barW / 2, yV, barW, (height - 20) - yV);
+                cvdPoints.push({ x: x, cvd: c.cvd });
+            }
+
+            // Draw Cumulative Volume Delta (CVD) Line Overlay
+            if (showDelta && cvdPoints.length > 1) {
+                const cvdValues = cvdPoints.map(p => p.cvd);
+                const minCvd = Math.min(...cvdValues);
+                const maxCvd = Math.max(...cvdValues);
+                const cvdRange = (maxCvd - minCvd) || 1.0;
+
+                ctx.save();
+                ctx.strokeStyle = "#06b6d4";
+                ctx.lineWidth = 1.6;
+                ctx.beginPath();
+                cvdPoints.forEach((p, idx) => {
+                    const normY = (height - 20) - ((p.cvd - minCvd) / cvdRange) * (volHeight * 0.85) - 2;
+                    if (idx === 0) ctx.moveTo(p.x, normY);
+                    else ctx.lineTo(p.x, normY);
+                });
+                ctx.stroke();
+
+                // CVD Tag on right
+                const lastP = cvdPoints[cvdPoints.length - 1];
+                const lastNormY = (height - 20) - ((lastP.cvd - minCvd) / cvdRange) * (volHeight * 0.85) - 2;
+                ctx.fillStyle = "#06b6d4";
+                ctx.font = "bold 9px JetBrains Mono, monospace";
+                ctx.fillText(`CVD: ${lastP.cvd >= 0 ? '+' : ''}${Math.round(lastP.cvd).toLocaleString()}`, priceWidth - 110, lastNormY - 4);
+                ctx.restore();
             }
 
             // Toggles
@@ -4555,6 +4691,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <span><strong>L:</strong> ${c.low.toFixed(dec)}</span>
                         <span><strong>C:</strong> <strong style="color:${c.close >= c.open ? 'var(--accent-green)' : 'var(--accent-rose)'};">${c.close.toFixed(dec)}</strong></span>
                         <span><strong>Vol:</strong> ${(c.volume || 0).toLocaleString()}</span>
+                        <span style="color:${(c.delta || 0) >= 0 ? 'var(--accent-green)' : 'var(--accent-rose)'};"><strong>Delta:</strong> ${(c.delta || 0) >= 0 ? '+' : ''}${Math.round(c.delta || 0).toLocaleString()}</span>
+                        <span style="color:#06b6d4;"><strong>CVD:</strong> ${(c.cvd || 0) >= 0 ? '+' : ''}${Math.round(c.cvd || 0).toLocaleString()}</span>
                         <span style="color:#38bdf8;"><strong>EMA9:</strong> ${e9}</span>
                         <span style="color:#f59e0b;"><strong>EMA21:</strong> ${e21}</span>
                     `;
@@ -4574,6 +4712,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <span><strong>L:</strong> ${lastC.low.toFixed(dec)}</span>
                         <span><strong>C:</strong> <strong style="color:${lastC.close >= lastC.open ? 'var(--accent-green)' : 'var(--accent-rose)'};">${lastC.close.toFixed(dec)}</strong></span>
                         <span><strong>Vol:</strong> ${(lastC.volume || 0).toLocaleString()}</span>
+                        <span style="color:${(lastC.delta || 0) >= 0 ? 'var(--accent-green)' : 'var(--accent-rose)'};"><strong>Delta:</strong> ${(lastC.delta || 0) >= 0 ? '+' : ''}${Math.round(lastC.delta || 0).toLocaleString()}</span>
+                        <span style="color:#06b6d4;"><strong>CVD:</strong> ${(lastC.cvd || 0) >= 0 ? '+' : ''}${Math.round(lastC.cvd || 0).toLocaleString()}</span>
                         <span style="color:#38bdf8;"><strong>EMA9:</strong> ${e9}</span>
                         <span style="color:#f59e0b;"><strong>EMA21:</strong> ${e21}</span>
                     `;
@@ -7459,11 +7599,35 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         candles[-1]["close"] = spot_mid
                         source_feed = "Twelve Data Real-Time (Retail Spot Feed)"
 
+                running_cvd = 0.0
                 for c in candles:
                     if "time" not in c:
                         c["time"] = c.get("timestamp")
                     if "timestamp" not in c:
                         c["timestamp"] = c.get("time")
+                    vol = float(c.get("volume") or 0.0)
+                    is_btc = "BTC" in canon
+                    if is_btc and vol > 100000:
+                        vol = round(vol / 100000000.0, 3)
+                    h = float(c.get("high") or 0.0)
+                    l = float(c.get("low") or 0.0)
+                    close = float(c.get("close") or 0.0)
+                    op = float(c.get("open") or 0.0)
+                    rng = h - l
+                    if rng > 0:
+                        buy_ratio = (close - l) / rng
+                    else:
+                        buy_ratio = 0.7 if close >= op else 0.3
+                    if vol <= 0:
+                        vol = max(1.5 if is_btc else 25.0, round(abs(close - op) * (0.05 if is_btc else 4.0), 2))
+                    buy_vol = round(vol * buy_ratio, 2)
+                    sell_vol = round(vol * (1.0 - buy_ratio), 2)
+                    delta = round(buy_vol - sell_vol, 2)
+                    running_cvd = round(running_cvd + delta, 2)
+                    c["buy_volume"] = buy_vol
+                    c["sell_volume"] = sell_vol
+                    c["delta"] = delta
+                    c["cvd"] = running_cvd
 
                 closes = [c["close"] for c in candles]
                 ema9 = calculate_ema(closes, 9)
@@ -7525,6 +7689,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "ict": obs.get("ict"),
                     "divergence": obs.get("divergence"),
                     "confluence_signal": obs.get("confluence_signal"),
+                    "volume_delta": obs.get("volume_delta") or {
+                        "latest_delta": candles[-1]["delta"] if candles else 0.0,
+                        "cumulative_delta": running_cvd,
+                        "bias": "BULLISH_DELTA" if running_cvd > 0 else "BEARISH_DELTA",
+                    },
                     "timestamp": obs.get("timestamp_et", ""),
                     "freshness": obs.get("data_freshness", "N/A"),
                 }

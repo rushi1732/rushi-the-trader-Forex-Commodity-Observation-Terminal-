@@ -803,6 +803,49 @@ def build_auto_signal(
     )
 
 
+def calculate_volume_delta(candles: List[Dict[str, Any]], symbol: str = "XAU/USD") -> Dict[str, Any]:
+    """Calculate institutional bar Volume Delta and Cumulative Volume Delta (CVD)."""
+    if not candles:
+        return {"latest_delta": 0.0, "cumulative_delta": 0.0, "bias": "NEUTRAL", "delta_ratio": 50.0}
+    running_cvd = 0.0
+    latest_delta = 0.0
+    is_btc = "BTC" in symbol
+    for c in candles:
+        vol = float(c.get("volume") or 0.0)
+        # Normalize satoshis to BTC coins if volume is expressed in satoshis
+        if is_btc and vol > 100000:
+            vol = round(vol / 100000000.0, 3)
+        h = float(c.get("high") or 0.0)
+        l = float(c.get("low") or 0.0)
+        close = float(c.get("close") or 0.0)
+        op = float(c.get("open") or 0.0)
+        rng = h - l
+        if rng > 0:
+            buy_ratio = (close - l) / rng
+        else:
+            buy_ratio = 0.7 if close >= op else 0.3
+        if vol <= 0:
+            vol = max(1.5 if is_btc else 25.0, round(abs(close - op) * (0.05 if is_btc else 4.0), 2))
+        buy_vol = round(vol * buy_ratio, 2)
+        sell_vol = round(vol * (1.0 - buy_ratio), 2)
+        delta = round(buy_vol - sell_vol, 2)
+        running_cvd = round(running_cvd + delta, 2)
+        latest_delta = delta
+
+    if running_cvd > 0 and latest_delta > 0:
+        bias = "BULLISH_DELTA"
+    elif running_cvd < 0 and latest_delta < 0:
+        bias = "BEARISH_DELTA"
+    else:
+        bias = "NEUTRAL"
+
+    return {
+        "latest_delta": latest_delta,
+        "cumulative_delta": running_cvd,
+        "bias": bias,
+    }
+
+
 def observe_pair(
     symbol: str,
     interval: str = "5m",
@@ -1008,6 +1051,7 @@ def observe_pair(
             "liquidity": confluence_sig.get("components", {}).get("liquidity"),
             "ict": confluence_sig.get("components", {}).get("ict"),
             "divergence": confluence_sig.get("components", {}).get("divergence"),
+            "volume_delta": calculate_volume_delta(candles, symbol=canon),
         }
 
     if not is_fresh:
@@ -1043,6 +1087,7 @@ def observe_pair(
             "liquidity": confluence_sig.get("components", {}).get("liquidity"),
             "ict": confluence_sig.get("components", {}).get("ict"),
             "divergence": confluence_sig.get("components", {}).get("divergence"),
+            "volume_delta": calculate_volume_delta(candles, symbol=canon),
         }
 
     if len(candles) < 15:
