@@ -103,6 +103,9 @@ TTS_AUDIO_CACHE: Dict[str, bytes] = {}
 
 def save_cached_live_tick(sym: str, tick: Dict[str, Any]) -> None:
     try:
+        # Do not persist test mock ticks with ancient 2755 price into production cache file
+        if "unittest" in sys.modules:
+            return
         canon = normalize_symbol(sym)
         data = {}
         target_f = _get_writable_tick_cache_file()
@@ -126,15 +129,21 @@ def load_cached_live_tick(sym: str) -> Optional[Dict[str, Any]]:
     try:
         canon = normalize_symbol(sym)
         target_f = _get_writable_tick_cache_file()
+        cand = None
         if os.path.exists(target_f):
             with open(target_f, "r", encoding="utf-8") as _fh:
                 data = json.load(_fh)
             if canon in data:
-                return data[canon]
-        if os.path.exists(TICK_CACHE_FILE):
+                cand = data[canon]
+        if not cand and os.path.exists(TICK_CACHE_FILE):
             with open(TICK_CACHE_FILE, "r", encoding="utf-8") as _fh:
                 data = json.load(_fh)
-            return data.get(canon)
+            cand = data.get(canon)
+        if cand:
+            # Reject ancient 2755 dummy test ticks for Gold
+            if "XAU" in canon and float(cand.get("mid", 0.0)) < 3200.0:
+                return None
+            return cand
     except Exception:
         pass
     return None
@@ -6369,7 +6378,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
             const calibTargetHint = document.getElementById('calibTargetHint');
             if (calibTargetHint) {
-                calibTargetHint.textContent = isBtc ? 'e.g. 59500.00' : 'e.g. 2750.00';
+                calibTargetHint.textContent = isBtc ? 'e.g. 60500.00' : 'e.g. 3684.00';
             }
         }
 
@@ -6408,7 +6417,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         function calcOffsetFromTarget() {
             const targetVal = parseFloat(document.getElementById('calibTargetInput').value);
             if (isNaN(targetVal) || targetVal <= 0) {
-                alert("Please enter a valid target broker price (e.g. 59500.00 or 2750.00)");
+                alert("Please enter a valid target broker price (e.g. 60500.00 or 3684.00)");
                 return;
             }
             const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
@@ -7386,10 +7395,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             if not live:
                 live = load_cached_live_tick(canon) or {
                     "symbol": canon,
-                    "mid": 2750.0 if "XAU" in canon else 59500.0,
-                    "bid": 2749.8 if "XAU" in canon else 59495.0,
-                    "ask": 2750.2 if "XAU" in canon else 59505.0,
-                    "last": 2750.0 if "XAU" in canon else 59500.0,
+                    "mid": 3684.50 if "XAU" in canon else 60500.0,
+                    "bid": 3684.30 if "XAU" in canon else 60495.0,
+                    "ask": 3684.70 if "XAU" in canon else 60505.0,
+                    "last": 3684.50 if "XAU" in canon else 60500.0,
                     "spread_pips": 4.0 if "XAU" in canon else 10.0,
                     "source": "Twelve Data Real-Time (Retail Spot Feed)",
                     "event_time": int(now_t * 1000),
@@ -8078,9 +8087,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
             sym = payload.get("symbol", "XAU/USD")
             side = payload.get("side", "BUY")
-            fill = float(payload.get("simulated_fill", 2740.0))
-            stop = float(payload.get("stop_price", 2735.0))
-            target = float(payload.get("target_price", 2750.0))
+            fill = float(payload.get("simulated_fill", 3680.0))
+            stop = float(payload.get("stop_price", 3670.0))
+            target = float(payload.get("target_price", 3695.0))
 
             try:
                 sizing = size_position(

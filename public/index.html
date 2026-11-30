@@ -5705,7 +5705,7 @@
 
             const calibTargetHint = document.getElementById('calibTargetHint');
             if (calibTargetHint) {
-                calibTargetHint.textContent = isBtc ? 'e.g. 59500.00' : 'e.g. 2750.00';
+                calibTargetHint.textContent = isBtc ? 'e.g. 60500.00' : 'e.g. 3684.00';
             }
         }
 
@@ -5744,7 +5744,7 @@
         function calcOffsetFromTarget() {
             const targetVal = parseFloat(document.getElementById('calibTargetInput').value);
             if (isNaN(targetVal) || targetVal <= 0) {
-                alert("Please enter a valid target broker price (e.g. 59500.00 or 2750.00)");
+                alert("Please enter a valid target broker price (e.g. 60500.00 or 3684.00)");
                 return;
             }
             const sym = document.getElementById('pairSelect') ? document.getElementById('pairSelect').value : 'XAU/USD';
