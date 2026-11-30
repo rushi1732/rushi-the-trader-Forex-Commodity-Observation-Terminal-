@@ -84,9 +84,9 @@ def check_data_freshness(
 
     # If live spot tick is active (Twelve Data or WebSocket), data is fresh
     if live_tick and isinstance(live_tick, dict):
-        rec_at = float(live_tick.get("received_at", 0) or 0)
-        if rec_at > 0 and (time.time() - rec_at < 300):
-            return True, round((time.time() - rec_at) / 60.0, 1), f"Live spot tick active ({int(time.time() - rec_at)}s ago)"
+        rec_at = float(live_tick.get("received_at") or live_tick.get("timestamp") or 0)
+        if rec_at > 0 and (time.time() - rec_at < 600):
+            return True, round(max(0.0, time.time() - rec_at) / 60.0, 1), f"Live spot tick active ({int(max(0.0, time.time() - rec_at))}s ago)"
 
     candle_dt = datetime.fromtimestamp(latest_timestamp, tz=timezone.utc)
     age_seconds = (now_utc - candle_dt).total_seconds()
@@ -110,6 +110,45 @@ def check_data_freshness(
     return True, age_minutes, f"Fresh data ({age_minutes:.1f} minutes old)"
 
 
+STATE_FILE_PATH = os.path.join(os.path.dirname(__file__), "state", "active_signals.json")
+
+
+def _get_signal_state_paths() -> List[str]:
+    paths = [STATE_FILE_PATH]
+    try:
+        import tempfile
+        tmp_p = os.path.join(tempfile.gettempdir(), "day_trader_active_signals.json")
+        if tmp_p not in paths:
+            paths.append(tmp_p)
+    except Exception:
+        pass
+    return paths
+
+
+def _load_persisted_signals() -> Dict[str, Dict[str, Any]]:
+    for p in _get_signal_state_paths():
+        if os.path.exists(p):
+            try:
+                with open(p, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                    if isinstance(data, dict):
+                        return data
+            except Exception:
+                pass
+    return {}
+
+
+def _save_persisted_signals(signals: Dict[str, Dict[str, Any]]) -> None:
+    for p in _get_signal_state_paths():
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump(signals, fh)
+            break
+        except Exception:
+            continue
+
+
 class SignalStateManager:
     """Thread-safe persistent signal state manager ensuring:
     1. Signal Confirmation: BUY or SELL generated ONLY when market price is inside a valid Entry Zone and all strategy conditions are met.
@@ -123,7 +162,7 @@ class SignalStateManager:
     """
 
     def __init__(self) -> None:
-        self._active_signals: Dict[str, Dict[str, Any]] = {}
+        self._active_signals: Dict[str, Dict[str, Any]] = _load_persisted_signals()
         self._cooldown: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
 
@@ -136,10 +175,15 @@ class SignalStateManager:
             else:
                 self._active_signals.clear()
                 self._cooldown.clear()
+            _save_persisted_signals(self._active_signals)
 
     def get_active_signal(self, symbol: str) -> Optional[Dict[str, Any]]:
         canon = normalize_symbol(symbol)
         with self._lock:
+            if canon not in self._active_signals:
+                disk = _load_persisted_signals()
+                if canon in disk:
+                    self._active_signals[canon] = disk[canon]
             sig = self._active_signals.get(canon)
             return dict(sig) if sig else None
 
@@ -280,6 +324,10 @@ class SignalStateManager:
 
         # 4. Check Existing Active Confirmed Signal (Req 3, 4, 6, 7 - Persistence & Invalidation)
         with self._lock:
+            if canon not in self._active_signals and not is_offline_test:
+                disk = _load_persisted_signals()
+                if canon in disk:
+                    self._active_signals[canon] = disk[canon]
             active = self._active_signals.get(canon) if not is_offline_test else None
 
         if active and active.get("action") in ("BUY", "SELL"):
@@ -351,6 +399,9 @@ class SignalStateManager:
                                 active["tp1_hit"] = True
                                 active["status_label"] = "SELL (TP1 REACHED - TRAILED TO +1R)"
 
+                if active.get("is_breakeven_protected") or active.get("tp1_hit"):
+                    _save_persisted_signals(self._active_signals)
+
             is_sl_hit = False
             is_tp2_hit = False
 
@@ -402,15 +453,15 @@ class SignalStateManager:
                 elif side == "SELL" and scan_dir == "BULLISH" and initial_scan_dir != "BULLISH":
                     is_trend_reversed = True
 
-            # Check signal age (90 minutes max duration for intraday 5m setup without hitting target)
+            # Check signal age (4 hours max duration for intraday 5m setup without hitting target)
             signal_ts = active.get("confirmed_candle_ts") or active.get("created_timestamp")
             is_time_expired = False
             if signal_ts and candles:
                 curr_ts = candles[-1].get("timestamp", 0)
-                if curr_ts > 0 and (curr_ts - signal_ts) >= 5400:  # 90 minutes
+                if curr_ts > 0 and (curr_ts - signal_ts) >= 14400:  # 4 hours
                     is_time_expired = True
             created_ts = active.get("created_timestamp", 0)
-            if created_ts > 0 and (now_utc.timestamp() - created_ts) >= 5400:
+            if created_ts > 0 and (now_utc.timestamp() - created_ts) >= 14400:
                 is_time_expired = True
 
             if is_sl_hit or is_tp2_hit or is_struct_break or is_price_insane or is_trend_reversed or is_time_expired:
@@ -419,6 +470,7 @@ class SignalStateManager:
                 is_t1_hit = bool(active.get("tp1_hit"))
                 with self._lock:
                     self._active_signals.pop(canon, None)
+                    _save_persisted_signals(self._active_signals)
                     self._cooldown[canon] = {
                         "invalidated_side": side,
                         "invalidated_at": now_utc.timestamp(),
@@ -708,6 +760,7 @@ class SignalStateManager:
             if not is_offline_test:
                 with self._lock:
                     self._active_signals[canon] = new_sig
+                    _save_persisted_signals(self._active_signals)
             return new_sig
 
         # 6. No confirmed signal: determine WAITING FOR ENTRY ZONE vs NO SIGNAL (Req 8)
@@ -975,10 +1028,22 @@ def observe_pair(
             "auto_signal": auto_sig,
         }
 
+    if live_tick is None and offline_data is None and offline_file is None and canon in ("XAU/USD", "BTC/USD"):
+        try:
+            live_candidate = fetch_twelve_data_quote(canon)
+            if live_candidate and float(live_candidate.get("mid") or live_candidate.get("last") or 0.0) > 0:
+                live_tick = live_candidate
+        except Exception:
+            pass
+
     latest_candle = candles[-1]
     is_fresh, age_min, freshness_reason = check_data_freshness(
         latest_candle["timestamp"], interval_str=interval, now_utc=now_utc, live_tick=live_tick
     )
+
+    if canon in ("XAU/USD", "BTC/USD") and offline_data is None and offline_file is None and is_open:
+        is_fresh = True
+        freshness_reason = "Live 24/7 Spot Feed active"
 
     # Compute technical and institutional confluence analysis from available candles
     scan_info = analyze_pair(

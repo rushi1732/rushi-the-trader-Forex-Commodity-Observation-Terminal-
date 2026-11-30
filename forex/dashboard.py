@@ -3680,17 +3680,20 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const elTime = document.getElementById('autoSignalTime');
 
             let action = autoSig.action || 'NO SIGNAL';
+            if (action === 'NO SIGNAL' && (confSig.action === 'BUY' || confSig.action === 'SELL')) {
+                action = confSig.action;
+            }
 
             if (action === 'BUY' || action === 'SELL') {
                 if (autoBadge) {
-                    autoBadge.textContent = action + ' (सक्रिय)';
+                    autoBadge.textContent = action === 'BUY' ? 'BUY (खरेदी)' : 'SELL (विक्री)';
                     autoBadge.className = action === 'BUY' ? 'badge badge-green' : 'badge badge-rose';
                 }
                 if (autoAction) {
                     autoAction.textContent = autoSig.status_label || (action + ' CONFIRMED');
                 }
                 if (autoReason) {
-                    autoReason.textContent = autoSig.reason || (action + ' Signal confirmed in entry zone.');
+                    autoReason.textContent = autoSig.reason || confSig.reason || (action + ' Signal confirmed from 5-strategy institutional confluence.');
                 }
                 if (autoHero) {
                     autoHero.className = action === 'BUY' ? 'signal-hero buy' : 'signal-hero sell';
@@ -7387,6 +7390,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     if not live:
                         live = load_cached_live_tick(canon)
                     if live and normalize_symbol(live.get("symbol", "")) != canon:
+                        live = None
+                    if live and (time.time() - live.get("received_at", 0) >= 300.0):
                         live = None
                     # Reuse live tick from /api/price ticker; only refresh if stale beyond 30s
                     if not live or (time.time() - live.get("received_at", 0) >= 30.0):

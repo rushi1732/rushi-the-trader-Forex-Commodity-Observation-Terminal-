@@ -238,6 +238,7 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
                 "spread_pips": spread_pips,
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "timestamp": int(time.time()),
+                "received_at": now_t,
                 "is_live_24_7": is_gold or is_btc,
             }
             _TD_QUOTE_CACHE[canon] = (now_t, res)
@@ -621,6 +622,14 @@ def fetch_twelve_data_chart(
             chart = parse_twelve_data_chart(data, canon, interval)
             if chart.get("candles_count", 0) >= 15:
                 _TD_CHART_CACHE[cache_key] = (now_t, chart)
+                try:
+                    os.makedirs(FALLBACK_CHART_CACHE_DIR, exist_ok=True)
+                    clean_sym = canon.replace("/", "_")
+                    fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
+                    with open(fallback_file, "w", encoding="utf-8") as fh:
+                        json.dump(chart, fh)
+                except Exception:
+                    pass
                 return chart
         except Exception as e:
             last_err = e

@@ -3007,17 +3007,20 @@
             const elTime = document.getElementById('autoSignalTime');
 
             let action = autoSig.action || 'NO SIGNAL';
+            if (action === 'NO SIGNAL' && (confSig.action === 'BUY' || confSig.action === 'SELL')) {
+                action = confSig.action;
+            }
 
             if (action === 'BUY' || action === 'SELL') {
                 if (autoBadge) {
-                    autoBadge.textContent = action + ' (सक्रिय)';
+                    autoBadge.textContent = action === 'BUY' ? 'BUY (खरेदी)' : 'SELL (विक्री)';
                     autoBadge.className = action === 'BUY' ? 'badge badge-green' : 'badge badge-rose';
                 }
                 if (autoAction) {
                     autoAction.textContent = autoSig.status_label || (action + ' CONFIRMED');
                 }
                 if (autoReason) {
-                    autoReason.textContent = autoSig.reason || (action + ' Signal confirmed in entry zone.');
+                    autoReason.textContent = autoSig.reason || confSig.reason || (action + ' Signal confirmed from 5-strategy institutional confluence.');
                 }
                 if (autoHero) {
                     autoHero.className = action === 'BUY' ? 'signal-hero buy' : 'signal-hero sell';

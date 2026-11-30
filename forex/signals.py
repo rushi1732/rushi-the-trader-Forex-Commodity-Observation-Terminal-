@@ -412,7 +412,15 @@ def evaluate_confluence_signal(
             bearish_entry_zones.append(f"Bearish Supply Zone ({nearest_supply['bottom']} - {nearest_supply['top']})")
 
     # Proximity & Mitigation to Active Order Block (Tapping outer boundary within institutional buffer)
-    ob_mitigation_buf = max(80.0, current_price * 0.0012) if "BTC" in canon else max(pip_size * 10, from_pips(canon, 15.0))
+    is_gold = "XAU" in canon
+    is_btc = "BTC" in canon
+    if is_btc:
+        ob_mitigation_buf = max(500.0, current_price * 0.009)
+    elif is_gold:
+        ob_mitigation_buf = max(pip_size * 35, current_price * 0.004)
+    else:
+        ob_mitigation_buf = max(pip_size * 12, from_pips(canon, 12.0))
+
     if nearest_demand and abs(current_price - nearest_demand["top"]) <= ob_mitigation_buf:
         bullish_entry_zones.append(f"Bullish Demand Mitigation Zone ({nearest_demand['bottom']:.{decimals}f} - {nearest_demand['top']:.{decimals}f})")
     if nearest_supply and abs(current_price - nearest_supply["bottom"]) <= ob_mitigation_buf:
@@ -430,10 +438,15 @@ def evaluate_confluence_signal(
     recent_bsl = [s for s in recent_sweeps if s.get("sentiment") == "BEARISH" and s.get("candle_index", 0) >= len(candles) - 3]
 
     # E. Market Structure Breakout Retest (BOS / CHoCH) & Trend Continuation Zone
-    # Price MUST be actively retesting the broken structure level within institutional proximity buffer
+    # Price actively in breakout or retesting broken structure level within institutional proximity buffer
     choch_bars_ago = (len(candles) - 1 - latest_choch.get("broken_at_index", 0)) if latest_choch else 999
     bos_bars_ago = (len(candles) - 1 - latest_bos.get("broken_at_index", 0)) if latest_bos else 999
-    bos_retest_buf = max(100.0, current_price * 0.0015) if "BTC" in canon else max(pip_size * 10, from_pips(canon, 12.0))
+    if is_btc:
+        bos_retest_buf = max(800.0, current_price * 0.015)
+    elif is_gold:
+        bos_retest_buf = max(pip_size * 60, current_price * 0.0065)
+    else:
+        bos_retest_buf = max(pip_size * 12, from_pips(canon, 12.0))
 
     if latest_bos and bos_bars_ago <= 8:
         if latest_bos.get("direction") == "BULLISH" and abs(current_price - latest_bos["price"]) <= bos_retest_buf:
@@ -447,7 +460,13 @@ def evaluate_confluence_signal(
             bearish_entry_zones.append(f"Bearish CHoCH Retest & Reversal Zone at {latest_choch['price']:.{decimals}f}")
 
     # F. Dynamic Institutional Trend Support / EMA-9/21 Value Area (Must not buy in Premium or sell in Discount)
-    ema_val_buf = max(50.0, current_price * 0.0008) if "BTC" in canon else max(pip_size * 10, from_pips(canon, 18.0))
+    if is_btc:
+        ema_val_buf = max(400.0, current_price * 0.0075)
+    elif is_gold:
+        ema_val_buf = max(pip_size * 45, current_price * 0.005)
+    else:
+        ema_val_buf = max(pip_size * 8, from_pips(canon, 8.0))
+
     if is_bullish_momentum and ema9 and ema21 and (zone != "PREMIUM" or htf_bullish or trend == "BULLISH"):
         if current_price >= (ema21 - (pip_size * 2)) and abs(current_price - ema9) <= ema_val_buf:
             bullish_entry_zones.append(f"Dynamic Institutional EMA-9/21 Support Zone ({ema9:.{decimals}f})")
