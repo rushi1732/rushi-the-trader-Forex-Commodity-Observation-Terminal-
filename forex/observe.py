@@ -114,28 +114,40 @@ STATE_FILE_PATH = os.path.join(os.path.dirname(__file__), "state", "active_signa
 
 
 def _get_signal_state_paths() -> List[str]:
-    paths = [STATE_FILE_PATH]
+    paths = []
     try:
         import tempfile
         tmp_p = os.path.join(tempfile.gettempdir(), "day_trader_active_signals.json")
-        if tmp_p not in paths:
-            paths.append(tmp_p)
+        paths.append(tmp_p)
     except Exception:
         pass
+    paths.append(STATE_FILE_PATH)
     return paths
 
 
 def _load_persisted_signals() -> Dict[str, Dict[str, Any]]:
+    best_data = {}
+    best_mtime = -1.0
     for p in _get_signal_state_paths():
         if os.path.exists(p):
             try:
+                mt = os.path.getmtime(p)
                 with open(p, "r", encoding="utf-8") as fh:
                     data = json.load(fh)
                     if isinstance(data, dict):
-                        return data
+                        if mt > best_mtime:
+                            best_mtime = mt
+                            best_data = data
             except Exception:
                 pass
-    return {}
+    now_ts = time.time()
+    valid_signals = {}
+    for sym, sig in best_data.items():
+        c_ts = sig.get("created_timestamp") or sig.get("confirmed_candle_ts") or 0
+        if c_ts > 0 and (now_ts - c_ts) > 14400:
+            continue
+        valid_signals[sym] = sig
+    return valid_signals
 
 
 def _save_persisted_signals(signals: Dict[str, Dict[str, Any]]) -> None:
@@ -144,7 +156,6 @@ def _save_persisted_signals(signals: Dict[str, Dict[str, Any]]) -> None:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "w", encoding="utf-8") as fh:
                 json.dump(signals, fh)
-            break
         except Exception:
             continue
 
@@ -619,6 +630,9 @@ class SignalStateManager:
             candidate_factors = ["Candle closed beyond breakout boundary in valid entry zone"]
             candidate_reason = f"Confirmed {b_side} signal: completed candle closed beyond setup boundary. 2R target planned."
 
+        cand_score = (confluence_signal or {}).get("confluence_score", 0) if confluence_signal else 0
+        is_elite_setup = (cand_score >= 80)
+
         # Cooldown check:
         # 1. Anti-Whiplash Reversal Protection: Enforce at least 3 confirmed candles (15m) cooldown before reversing direction
         # 2. Circuit Breaker after Stop Loss hit: Enforce 3-bar (15m) cooldown to prevent consecutive losses
@@ -629,6 +643,8 @@ class SignalStateManager:
                 last_inv_side = cooldown.get("invalidated_side")
                 last_candle_cd = cooldown.get("candle_ts", 0)
                 cd_reason = cooldown.get("reason")
+                inv_at = cooldown.get("invalidated_at", 0)
+                elapsed_sec = (now_utc.timestamp() - inv_at) if inv_at > 0 else 999999
 
                 bars_passed = 0
                 if candles:
@@ -637,21 +653,22 @@ class SignalStateManager:
                             break
                         bars_passed += 1
 
-                # 1. Anti-Whiplash Reversal: Prohibit reversing direction within 3 bars (15m) after invalidation/SL
+                # 1. Anti-Whiplash Reversal: Prohibit reversing direction within 3 bars (15m / 900s) after invalidation/SL
                 if last_inv_side and last_inv_side != candidate_action:
-                    if bars_passed < 3:
+                    if bars_passed < 3 and elapsed_sec < 900:
                         candidate_action = None
-                # 2. Re-entry Circuit Breaker after SL hit on same side: Prohibit retrying within 3 bars
+                # 2. Re-entry Circuit Breaker after SL hit on same side: Prevent immediate revenge trading
                 elif cd_reason == "SL_HIT" and last_inv_side == candidate_action:
-                    if bars_passed < 3:
+                    # For Elite setups (confluence >= 80), allow re-entry after 1 confirmed candle (5m) or 300s; otherwise require 3 bars (15m)
+                    min_bars = 1 if is_elite_setup else 3
+                    min_sec = 300 if is_elite_setup else 900
+                    if bars_passed < min_bars and elapsed_sec < min_sec:
                         candidate_action = None
 
         # Strict Technical Bias & HTF Alignment Gate (Card 2 vs Card 3 Consistency)
         # Card 2 Technical Bias vetoes candidate actions unless candidate is Elite A+ (score >= 80)
         scan_dir = (scan_info or {}).get("direction", "NEUTRAL") if scan_info else "NEUTRAL"
         htf_dir = (confluence_signal or {}).get("htf_trend", "NEUTRAL") if confluence_signal else "NEUTRAL"
-        cand_score = (confluence_signal or {}).get("confluence_score", 0) if confluence_signal else 0
-        is_elite_setup = (cand_score >= 80)
 
         if candidate_action == "BUY":
             # If Technical Bias or HTF Macro Trend is actively BEARISH, block counter-trend BUY unless Elite A+
