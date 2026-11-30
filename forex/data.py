@@ -177,6 +177,29 @@ _TD_CHART_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _TD_RATE_LIMITED_UNTIL: Dict[str, float] = {}
 
 
+def load_cached_quote(canon: str) -> Optional[Dict[str, Any]]:
+    clean_sym = canon.replace("/", "_")
+    p = os.path.join(FALLBACK_CHART_CACHE_DIR, f"quote_{clean_sym}.json")
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            pass
+    return None
+
+
+def save_cached_quote(canon: str, quote: Dict[str, Any]) -> None:
+    try:
+        os.makedirs(FALLBACK_CHART_CACHE_DIR, exist_ok=True)
+        clean_sym = canon.replace("/", "_")
+        p = os.path.join(FALLBACK_CHART_CACHE_DIR, f"quote_{clean_sym}.json")
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(quote, fh)
+    except Exception:
+        pass
+
+
 def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) -> Optional[Dict[str, Any]]:
     """Fetch live real-time spot quote for any symbol from Twelve Data API with caching."""
     canon = normalize_symbol(symbol)
@@ -184,8 +207,14 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
     
     # Check rate limit cooldown if recently hit 429
     cached = _TD_QUOTE_CACHE.get(canon)
+    if not cached:
+        disk_q = load_cached_quote(canon)
+        if disk_q:
+            cached = (disk_q.get("received_at", now_t), disk_q)
+            _TD_QUOTE_CACHE[canon] = cached
+
     if now_t < _TD_RATE_LIMITED_UNTIL.get(canon, 0.0):
-        return dict(cached[1]) if cached else None
+        return dict(cached[1]) if cached else load_cached_quote(canon)
 
     # Check fresh in-memory quote cache (8.5s validity strictly complies with Twelve Data 8 req/min plan limit)
     if cached and (now_t - cached[0] < 8.5):
@@ -201,7 +230,7 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
             keys_to_try.append(alt_k)
 
     if not keys_to_try:
-        return dict(cached[1]) if cached else None
+        return dict(cached[1]) if cached else load_cached_quote(canon)
 
     for candidate_key in keys_to_try:
         try:
@@ -242,6 +271,7 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
                 "is_live_24_7": is_gold or is_btc,
             }
             _TD_QUOTE_CACHE[canon] = (now_t, res)
+            save_cached_quote(canon, res)
             return res
         except Exception:
             continue
@@ -250,6 +280,9 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
     _TD_RATE_LIMITED_UNTIL[canon] = now_t + 15.0
     if cached:
         return dict(cached[1])
+    disk_fallback = load_cached_quote(canon)
+    if disk_fallback:
+        return disk_fallback
     return None
 
 
@@ -580,6 +613,21 @@ def fetch_twelve_data_chart(
     cache_key = f"{canon}_{interval}"
     now_t = time.time()
     cached = _TD_CHART_CACHE.get(cache_key)
+    clean_sym = canon.replace("/", "_")
+    fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
+
+    if not cached and os.path.exists(fallback_file):
+        try:
+            mtime = os.path.getmtime(fallback_file)
+            if now_t - mtime < 180:
+                with open(fallback_file, "r", encoding="utf-8") as fh:
+                    disk_chart = json.load(fh)
+                if disk_chart.get("candles") and len(disk_chart["candles"]) >= 15:
+                    _TD_CHART_CACHE[cache_key] = (mtime, disk_chart)
+                    return disk_chart
+        except Exception:
+            pass
+
     if cached and (now_t - cached[0] < 180):
         return dict(cached[1])
 
@@ -637,6 +685,16 @@ def fetch_twelve_data_chart(
 
     if cached:
         return dict(cached[1])
+    if os.path.exists(fallback_file):
+        try:
+            with open(fallback_file, "r", encoding="utf-8") as fh:
+                disk_chart = json.load(fh)
+            if disk_chart.get("candles") and len(disk_chart["candles"]) >= 15:
+                disk_chart["source"] = f"Twelve Data (Cached Spot Feed - {'Gold' if 'XAU' in canon else 'Bitcoin'})"
+                _TD_CHART_CACHE[cache_key] = (now_t, disk_chart)
+                return disk_chart
+        except Exception:
+            pass
     if last_err:
         raise last_err
     raise RuntimeError(f"Failed to fetch Twelve Data chart for {canon}")

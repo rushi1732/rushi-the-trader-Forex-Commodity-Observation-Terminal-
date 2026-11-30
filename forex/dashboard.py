@@ -7032,20 +7032,20 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 }
             });
 
-            // High-speed real-time price updates (every 4 seconds) for Indicative Market Price with rate-limit protection
+            // High-speed real-time price updates (every 8 seconds) for Indicative Market Price with rate-limit protection
             fetchFastPrice();
-            setInterval(fetchFastPrice, 4000);
+            setInterval(fetchFastPrice, 8000);
 
-            // Polling interval 8 seconds for signals and market health
+            // Polling interval 12 seconds for signals and market health
             setInterval(() => {
                 fetchHealth();
                 fetchObservation();
-            }, 8000);
+            }, 12000);
 
-            // Chart refresh every 20 seconds
+            // Chart refresh every 60 seconds
             setInterval(() => {
                 fetchChart();
-            }, 20000);
+            }, 60000);
         });
     </script>
 </body>
@@ -7393,8 +7393,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         live = None
                     if live and (time.time() - live.get("received_at", 0) >= 300.0):
                         live = None
-                    # Reuse live tick from /api/price ticker; only refresh if stale beyond 30s
-                    if not live or (time.time() - live.get("received_at", 0) >= 30.0):
+                    # Reuse live tick from /api/price ticker; only refresh if stale beyond 60s
+                    if not live or (time.time() - live.get("received_at", 0) >= 60.0):
                         td_quote = fetch_twelve_data_quote(canon)
                         if td_quote:
                             live = {

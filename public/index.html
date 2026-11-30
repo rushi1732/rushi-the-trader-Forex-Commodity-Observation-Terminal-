@@ -6359,20 +6359,20 @@
                 }
             });
 
-            // High-speed real-time price updates (every 4 seconds) for Indicative Market Price with rate-limit protection
+            // High-speed real-time price updates (every 8 seconds) for Indicative Market Price with rate-limit protection
             fetchFastPrice();
-            setInterval(fetchFastPrice, 4000);
+            setInterval(fetchFastPrice, 8000);
 
-            // Polling interval 8 seconds for signals and market health
+            // Polling interval 12 seconds for signals and market health
             setInterval(() => {
                 fetchHealth();
                 fetchObservation();
-            }, 8000);
+            }, 12000);
 
-            // Chart refresh every 20 seconds
+            // Chart refresh every 60 seconds
             setInterval(() => {
                 fetchChart();
-            }, 20000);
+            }, 60000);
         });
     </script>
 </body>
