@@ -183,9 +183,12 @@ def _simulate_institutional_replay(
     cumulative_pnl = 0.0
     n_candles = len(candles)
     i = max(25, start_idx)
+    span = max(1, n_candles - 1 - i)
+    eval_step = 1 if span <= 160 else max(2, span // 110)
 
     while i < n_candles - 1:
-        sub = candles[: i + 1]
+        win_start = max(0, i + 1 - 180)
+        sub = candles[win_start : i + 1]
         c_bar = candles[i]
         c_close = c_bar["close"]
         c_ts = c_bar.get("timestamp") or c_bar.get("datetime_utc", "N/A")
@@ -200,14 +203,14 @@ def _simulate_institutional_replay(
         )
         action = sig.get("action")
         if action not in ("BUY", "SELL"):
-            i += 1
+            i += eval_step
             continue
 
         plan = sig.get("execution_plan", {})
         stop_price = plan.get("stop_loss")
         target_price = plan.get("take_profit_1")
         if not stop_price or not target_price:
-            i += 1
+            i += eval_step
             continue
 
         sim_fill = execution_price(
@@ -218,7 +221,7 @@ def _simulate_institutional_replay(
             slippage_pips=slippage_pips,
         )
         if to_pips(canon, abs(sim_fill - stop_price)) < 3.0:
-            i += 1
+            i += eval_step
             continue
 
         sizing = size_position(
@@ -290,7 +293,7 @@ def _simulate_institutional_replay(
             })
             i = exit_bar_idx + 1
         else:
-            i += 1
+            i += eval_step
 
     return trades
 
