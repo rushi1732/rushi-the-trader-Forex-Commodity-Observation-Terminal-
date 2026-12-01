@@ -87,7 +87,12 @@ LIVE_TICKS: Dict[str, Dict[str, Any]] = {}
 try:
     if os.path.exists(TICK_CACHE_FILE):
         with open(TICK_CACHE_FILE, "r", encoding="utf-8") as _fh:
-            LIVE_TICKS.update(json.load(_fh))
+            _raw_ticks = json.load(_fh)
+        if isinstance(_raw_ticks, dict):
+            _now_boot = time.time()
+            for _k, _v in _raw_ticks.items():
+                if isinstance(_v, dict) and (_now_boot - float(_v.get("received_at", 0) or 0) < 300):
+                    LIVE_TICKS[_k] = _v
 except Exception:
     pass
 
@@ -108,13 +113,17 @@ def save_cached_live_tick(sym: str, tick: Dict[str, Any]) -> None:
         pass
 
 
-def load_cached_live_tick(sym: str) -> Optional[Dict[str, Any]]:
+def load_cached_live_tick(sym: str, max_age_sec: float = 300.0) -> Optional[Dict[str, Any]]:
     try:
         canon = normalize_symbol(sym)
         if os.path.exists(TICK_CACHE_FILE):
             with open(TICK_CACHE_FILE, "r", encoding="utf-8") as _fh:
                 data = json.load(_fh)
-            return data.get(canon)
+            tick = data.get(canon)
+            if isinstance(tick, dict):
+                rec_at = float(tick.get("received_at", 0) or 0)
+                if rec_at > 0 and (time.time() - rec_at) < max_age_sec:
+                    return tick
     except Exception:
         pass
     return None
@@ -3723,6 +3732,18 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             const elAutoInv = document.getElementById('autoSignalInvalidation');
 
             let action = autoSig.action || 'NO SIGNAL';
+            const refLiveMid = (isLiveStreaming && activeTick && activeTick.mid && normalizeSym(activeTick.symbol) === normSym)
+                ? Number(activeTick.mid)
+                : (mid ? Number(mid) : null);
+            if ((action === 'BUY' || action === 'SELL') && autoSig.entry_reference && refLiveMid) {
+                if (Math.abs(Number(autoSig.entry_reference) - refLiveMid) / refLiveMid > 0.08) {
+                    // Reject stale / mismatched signal rather than rendering mismatched entry vs live spot price
+                    action = 'NO SIGNAL';
+                    autoSig.action = 'NO SIGNAL';
+                    autoSig.status_label = 'WAITING FOR ENTRY ZONE';
+                    autoSig.reason = `Waiting for live feed resynchronization (discarded stale signal entry ${Number(autoSig.entry_reference).toFixed(decimals)} vs live ${refLiveMid.toFixed(decimals)}).`;
+                }
+            }
 
             if (action === 'BUY' || action === 'SELL') {
                 if (autoBadge) {
@@ -3755,13 +3776,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 }
                 if (elEntry) {
                     let entryP = autoSig.entry_reference;
-                    // Sanity check: ensure entry price is in range for this symbol and not leaked from another pair
+                    // Sanity check: ensure entry price is within 8% of live price for this symbol
                     if (isLiveStreaming && activeTick && activeTick.mid && normalizeSym(activeTick.symbol) === normSym) {
-                        if (!entryP || Math.abs(entryP - activeTick.mid) / activeTick.mid > 0.25) {
+                        if (!entryP || Math.abs(entryP - activeTick.mid) / activeTick.mid > 0.08) {
                             entryP = activeTick.mid;
                         }
                     } else if (mid) {
-                        if (!entryP || Math.abs(entryP - mid) / mid > 0.25) {
+                        if (!entryP || Math.abs(entryP - mid) / mid > 0.08) {
                             entryP = mid;
                         }
                     }
@@ -3777,8 +3798,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 if (elStop) {
                     const fallbackStop = action === 'BUY' ? (Number(activeEntry) - stopDist) : (Number(activeEntry) + stopDist);
                     let stopVal = autoSig.stop_loss;
-                    // Sanity check: discard cross-asset stop loss
-                    if (stopVal && activeEntry && Math.abs(stopVal - activeEntry) / activeEntry > 0.25) {
+                    // Sanity check: discard cross-asset stop loss (> 8%)
+                    if (stopVal && activeEntry && Math.abs(stopVal - activeEntry) / activeEntry > 0.08) {
                         stopVal = fallbackStop;
                     }
                     if (!stopVal || (action === 'BUY' && stopVal >= activeEntry) || (action === 'SELL' && stopVal <= activeEntry)) {
@@ -3793,8 +3814,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 if (elTarget) {
                     const fallbackTp1 = action === 'BUY' ? (Number(activeEntry) + tp1Dist) : (Number(activeEntry) - tp1Dist);
                     let tpVal = autoSig.take_profit;
-                    // Sanity check: discard cross-asset take profit
-                    if (tpVal && activeEntry && Math.abs(tpVal - activeEntry) / activeEntry > 0.25) {
+                    // Sanity check: discard cross-asset take profit (> 8%)
+                    if (tpVal && activeEntry && Math.abs(tpVal - activeEntry) / activeEntry > 0.08) {
                         tpVal = fallbackTp1;
                     }
                     if (!tpVal || (action === 'BUY' && tpVal <= activeEntry) || (action === 'SELL' && tpVal >= activeEntry)) {
@@ -3809,8 +3830,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 if (elTarget2) {
                     const fallbackTp2 = action === 'BUY' ? (Number(activeEntry) + tp2Dist) : (Number(activeEntry) - tp2Dist);
                     let tp2Val = autoSig.take_profit_2;
-                    // Sanity check: discard cross-asset take profit 2
-                    if (tp2Val && activeEntry && Math.abs(tp2Val - activeEntry) / activeEntry > 0.25) {
+                    // Sanity check: discard cross-asset take profit 2 (> 8%)
+                    if (tp2Val && activeEntry && Math.abs(tp2Val - activeEntry) / activeEntry > 0.08) {
                         tp2Val = fallbackTp2;
                     }
                     if (!tp2Val || (action === 'BUY' && tp2Val <= activeEntry) || (action === 'SELL' && tp2Val >= activeEntry)) {
@@ -3825,8 +3846,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 if (elTarget3) {
                     const fallbackTp3 = action === 'BUY' ? (Number(activeEntry) + tp3Dist) : (Number(activeEntry) - tp3Dist);
                     let tp3Val = autoSig.take_profit_3;
-                    // Sanity check: discard cross-asset take profit 3
-                    if (tp3Val && activeEntry && Math.abs(tp3Val - activeEntry) / activeEntry > 0.25) {
+                    // Sanity check: discard cross-asset take profit 3 (> 8%)
+                    if (tp3Val && activeEntry && Math.abs(tp3Val - activeEntry) / activeEntry > 0.08) {
                         tp3Val = fallbackTp3;
                     }
                     if (!tp3Val || (action === 'BUY' && tp3Val <= activeEntry) || (action === 'SELL' && tp3Val >= activeEntry)) {
@@ -7669,10 +7690,14 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 if self.OFFLINE_DATA is None:
                     live = LIVE_TICKS.get(canon)
                     if not live:
-                        live = load_cached_live_tick(canon)
+                        live = load_cached_live_tick(canon, max_age_sec=180.0)
                     if live and normalize_symbol(live.get("symbol", "")) != canon:
                         live = None
-                    if not live or (time.time() - live.get("received_at", 0) >= 60):
+                    # Discard stale cached ticks (>= 180s) so an old cache value never shifts real candles
+                    if live and (time.time() - float(live.get("received_at", 0) or 0) >= 180.0):
+                        live = None
+                        LIVE_TICKS.pop(canon, None)
+                    if not live or (time.time() - float(live.get("received_at", 0) or 0) >= 60.0):
                         td_quote = fetch_twelve_data_quote(canon)
                         if td_quote:
                             live = {
@@ -7728,10 +7753,17 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         auto = obs["auto_signal"]
                         auto["is_market_open"] = True
                         if auto.get("action") in ("BUY", "SELL"):
-                            # Sanity check: discard cross-asset corrupted entry (> 25% deviation from spot mid)
+                            # Sanity check: reject cross-asset or stale mismatched entry (> 8% deviation from spot mid)
                             if auto.get("entry_reference") and live.get("mid"):
-                                if abs(auto["entry_reference"] - live["mid"]) / live["mid"] > 0.25:
-                                    auto["entry_reference"] = live["mid"]
+                                if abs(auto["entry_reference"] - live["mid"]) / live["mid"] > 0.08:
+                                    auto["action"] = "NO SIGNAL"
+                                    auto["status_label"] = "WAITING FOR ENTRY ZONE"
+                                    auto["entry_reference"] = None
+                                    auto["stop_loss"] = None
+                                    auto["take_profit"] = None
+                                    auto["take_profit_2"] = None
+                                    auto["take_profit_3"] = None
+                                    auto["reason"] = "Live spot resync in progress (stale reference purged)."
                 obs["paper_performance"] = compute_paper_performance_summary(PAPER_JOURNAL)
                 obs["risk_config"] = {
                     "max_risk_per_trade_usd": RISK_CONFIG.get("max_risk_per_trade_usd", 50.0),
@@ -7860,11 +7892,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     candles = candles[-80:]
                 live_c = None
                 if self.OFFLINE_DATA is None:
-                    live_c = LIVE_TICKS.get(canon) or load_cached_live_tick(canon)
+                    cand_c = LIVE_TICKS.get(canon) or load_cached_live_tick(canon, max_age_sec=180.0)
+                    if cand_c and (time.time() - float(cand_c.get("received_at", 0) or 0) < 180.0):
+                        live_c = cand_c
                 if live_c and candles:
                     spot_mid = float(live_c.get("mid") or live_c.get("last") or 0.0)
-                    if spot_mid > 0:
-                        last_c = candles[-1]["close"]
+                    last_c = float(candles[-1]["close"])
+                    if spot_mid > 0 and last_c > 0 and abs(spot_mid - last_c) / last_c <= 0.08:
                         basis_gap = round(spot_mid - last_c, 2 if ("XAU" in canon or "BTC" in canon) else 4)
                         if abs(basis_gap) > 0.05:
                             for c in candles:
@@ -7874,6 +7908,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                                 c["close"] = round(c["close"] + basis_gap, 2 if ("XAU" in canon or "BTC" in canon) else 4)
                         candles[-1]["close"] = spot_mid
                         source_feed = "Twelve Data Real-Time (Retail Spot Feed)"
+                    else:
+                        live_c = None
 
                 for c in candles:
                     if "time" not in c:

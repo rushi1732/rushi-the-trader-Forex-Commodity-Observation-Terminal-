@@ -3087,6 +3087,18 @@
             const elAutoInv = document.getElementById('autoSignalInvalidation');
 
             let action = autoSig.action || 'NO SIGNAL';
+            const refLiveMid = (isLiveStreaming && activeTick && activeTick.mid && normalizeSym(activeTick.symbol) === normSym)
+                ? Number(activeTick.mid)
+                : (mid ? Number(mid) : null);
+            if ((action === 'BUY' || action === 'SELL') && autoSig.entry_reference && refLiveMid) {
+                if (Math.abs(Number(autoSig.entry_reference) - refLiveMid) / refLiveMid > 0.08) {
+                    // Reject stale / mismatched signal rather than rendering mismatched entry vs live spot price
+                    action = 'NO SIGNAL';
+                    autoSig.action = 'NO SIGNAL';
+                    autoSig.status_label = 'WAITING FOR ENTRY ZONE';
+                    autoSig.reason = `Waiting for live feed resynchronization (discarded stale signal entry ${Number(autoSig.entry_reference).toFixed(decimals)} vs live ${refLiveMid.toFixed(decimals)}).`;
+                }
+            }
 
             if (action === 'BUY' || action === 'SELL') {
                 if (autoBadge) {
@@ -3119,13 +3131,13 @@
                 }
                 if (elEntry) {
                     let entryP = autoSig.entry_reference;
-                    // Sanity check: ensure entry price is in range for this symbol and not leaked from another pair
+                    // Sanity check: ensure entry price is within 8% of live price for this symbol
                     if (isLiveStreaming && activeTick && activeTick.mid && normalizeSym(activeTick.symbol) === normSym) {
-                        if (!entryP || Math.abs(entryP - activeTick.mid) / activeTick.mid > 0.25) {
+                        if (!entryP || Math.abs(entryP - activeTick.mid) / activeTick.mid > 0.08) {
                             entryP = activeTick.mid;
                         }
                     } else if (mid) {
-                        if (!entryP || Math.abs(entryP - mid) / mid > 0.25) {
+                        if (!entryP || Math.abs(entryP - mid) / mid > 0.08) {
                             entryP = mid;
                         }
                     }
@@ -3141,8 +3153,8 @@
                 if (elStop) {
                     const fallbackStop = action === 'BUY' ? (Number(activeEntry) - stopDist) : (Number(activeEntry) + stopDist);
                     let stopVal = autoSig.stop_loss;
-                    // Sanity check: discard cross-asset stop loss
-                    if (stopVal && activeEntry && Math.abs(stopVal - activeEntry) / activeEntry > 0.25) {
+                    // Sanity check: discard cross-asset stop loss (> 8%)
+                    if (stopVal && activeEntry && Math.abs(stopVal - activeEntry) / activeEntry > 0.08) {
                         stopVal = fallbackStop;
                     }
                     if (!stopVal || (action === 'BUY' && stopVal >= activeEntry) || (action === 'SELL' && stopVal <= activeEntry)) {
@@ -3157,8 +3169,8 @@
                 if (elTarget) {
                     const fallbackTp1 = action === 'BUY' ? (Number(activeEntry) + tp1Dist) : (Number(activeEntry) - tp1Dist);
                     let tpVal = autoSig.take_profit;
-                    // Sanity check: discard cross-asset take profit
-                    if (tpVal && activeEntry && Math.abs(tpVal - activeEntry) / activeEntry > 0.25) {
+                    // Sanity check: discard cross-asset take profit (> 8%)
+                    if (tpVal && activeEntry && Math.abs(tpVal - activeEntry) / activeEntry > 0.08) {
                         tpVal = fallbackTp1;
                     }
                     if (!tpVal || (action === 'BUY' && tpVal <= activeEntry) || (action === 'SELL' && tpVal >= activeEntry)) {
@@ -3173,8 +3185,8 @@
                 if (elTarget2) {
                     const fallbackTp2 = action === 'BUY' ? (Number(activeEntry) + tp2Dist) : (Number(activeEntry) - tp2Dist);
                     let tp2Val = autoSig.take_profit_2;
-                    // Sanity check: discard cross-asset take profit 2
-                    if (tp2Val && activeEntry && Math.abs(tp2Val - activeEntry) / activeEntry > 0.25) {
+                    // Sanity check: discard cross-asset take profit 2 (> 8%)
+                    if (tp2Val && activeEntry && Math.abs(tp2Val - activeEntry) / activeEntry > 0.08) {
                         tp2Val = fallbackTp2;
                     }
                     if (!tp2Val || (action === 'BUY' && tp2Val <= activeEntry) || (action === 'SELL' && tp2Val >= activeEntry)) {
@@ -3189,8 +3201,8 @@
                 if (elTarget3) {
                     const fallbackTp3 = action === 'BUY' ? (Number(activeEntry) + tp3Dist) : (Number(activeEntry) - tp3Dist);
                     let tp3Val = autoSig.take_profit_3;
-                    // Sanity check: discard cross-asset take profit 3
-                    if (tp3Val && activeEntry && Math.abs(tp3Val - activeEntry) / activeEntry > 0.25) {
+                    // Sanity check: discard cross-asset take profit 3 (> 8%)
+                    if (tp3Val && activeEntry && Math.abs(tp3Val - activeEntry) / activeEntry > 0.08) {
                         tp3Val = fallbackTp3;
                     }
                     if (!tp3Val || (action === 'BUY' && tp3Val <= activeEntry) || (action === 'SELL' && tp3Val >= activeEntry)) {

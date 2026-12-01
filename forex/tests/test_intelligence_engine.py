@@ -346,6 +346,39 @@ class TestIntelligenceDashboardAPI(unittest.TestCase):
         self.assertTrue(obs["signal_engine_paused"])
         self.assertIn("DATA UNAVAILABLE - SIGNAL ENGINE PAUSED", obs["reason"])
 
+    def test_stale_or_anomalous_live_tick_never_shifts_gold_price(self):
+        # Simulate real XAU candles around ~3648 with an old/anomalous 2755.0 cached live_tick
+        fresh_candles = _make_candles(n=60, start_price=3630.0, step=0.3, base_ts=int(time.time()) - 60 * 300)
+        stale_2755_tick = {
+            "symbol": "XAU/USD",
+            "mid": 2755.0,
+            "bid": 2754.9,
+            "ask": 2755.1,
+            "last": 2755.0,
+            "received_at": time.time() - 600,  # >300s stale
+        }
+        obs = observe_pair(
+            "XAU/USD",
+            interval="5m",
+            offline_data=_candles_to_offline_yahoo("GC=F", fresh_candles),
+            live_tick=stale_2755_tick,
+            is_offline_test=True,
+        )
+        self.assertGreater(obs["latest_price"], 3600.0)
+        self.assertGreater(obs["indicative_mid"], 3600.0)
+
+        # Even if marked fresh, >8% jump (2755 vs ~3648 = 24.5%) must be ignored and never shift candles down to 2755
+        anomalous_tick = dict(stale_2755_tick, received_at=time.time())
+        obs2 = observe_pair(
+            "XAU/USD",
+            interval="5m",
+            offline_data=_candles_to_offline_yahoo("GC=F", fresh_candles),
+            live_tick=anomalous_tick,
+            is_offline_test=True,
+        )
+        self.assertGreater(obs2["latest_price"], 3600.0)
+        self.assertNotEqual((obs2.get("auto_signal") or {}).get("entry_reference"), 2755.0)
+
 
 if __name__ == "__main__":
     unittest.main()

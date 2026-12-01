@@ -316,8 +316,8 @@ class SignalStateManager:
             active_ts = active.get("confirmed_candle_ts") or active.get("created_timestamp") or 0
             recent_candles = [c for c in candles if c.get("timestamp", 0) > active_ts] if (candles and active_ts > 0) else []
             if entry_ref and entry_ref > 0:
-                # Sanity guard: discard mismatched candles deviating > 25% from entry (e.g. cross-asset test fixtures)
-                recent_candles = [c for c in recent_candles if abs(c.get("close", entry_ref) - entry_ref) / entry_ref <= 0.25]
+                # Sanity guard: discard mismatched candles deviating > 8% from entry (e.g. stale cache or cross-asset fixtures)
+                recent_candles = [c for c in recent_candles if abs(c.get("close", entry_ref) - entry_ref) / entry_ref <= 0.08]
 
             candle_highs = [c.get("high", current_price) for c in recent_candles] + ([current_price] if current_price > 0 else [])
             candle_lows = [c.get("low", current_price) for c in recent_candles] + ([current_price] if current_price > 0 else [])
@@ -371,10 +371,10 @@ class SignalStateManager:
             is_sl_hit = False
             is_tp2_hit = False
 
-            # Strict cross-asset sanity check: if active signal entry deviates > 25% from current price, purge immediately
+            # Strict stale/cross-asset sanity check: if active signal entry deviates > 8% from current price, purge immediately
             is_price_insane = False
             if entry_ref is not None and current_price > 0.0:
-                if abs(entry_ref - current_price) / current_price > 0.25:
+                if abs(entry_ref - current_price) / current_price > 0.08:
                     is_price_insane = True
 
             if side == "BUY":
@@ -961,6 +961,17 @@ def observe_pair(
             "anomalies": ["Feed returned no candle bars"],
         }
 
+    # Validate live_tick freshness and price sanity before letting it reconcile or shift real candles
+    if live_tick and isinstance(live_tick, dict):
+        rec_at_chk = float(live_tick.get("received_at", 0) or 0)
+        spot_chk = float(live_tick.get("mid") or live_tick.get("last") or 0.0)
+        if rec_at_chk > 0 and (time.time() - rec_at_chk >= 300.0):
+            live_tick = None
+        elif candles and spot_chk > 0 and candles[-1].get("close", 0) > 0:
+            ref_c = float(candles[-1]["close"])
+            if abs(spot_chk - ref_c) / ref_c > 0.08:
+                live_tick = None
+
     # If live spot tick is supplied, reconcile candle series to spot price scale
     if live_tick and isinstance(live_tick, dict):
         spot_mid = float(live_tick.get("mid") or live_tick.get("last") or 0.0)
@@ -982,7 +993,7 @@ def observe_pair(
             else:
                 last_c = candles[-1]["close"]
                 basis_gap = round(spot_mid - last_c, 2 if is_gold else 4)
-                if abs(basis_gap) > 0.05:
+                if abs(basis_gap) > 0.05 and (last_c <= 0 or abs(basis_gap) / last_c <= 0.08):
                     for c in candles:
                         c["open"] = round(c["open"] + basis_gap, 2 if is_gold else 4)
                         c["high"] = round(c["high"] + basis_gap, 2 if is_gold else 4)
