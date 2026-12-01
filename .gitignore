@@ -8,4 +8,3 @@ htmlcov/
 *.log
 .env
 forex/state/chart_cache/
-forex/state/td_chart_cache/

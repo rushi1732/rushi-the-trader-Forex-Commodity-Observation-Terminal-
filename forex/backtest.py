@@ -379,16 +379,15 @@ def run_backtest(
     spread_pips = pair_info.get("default_spread", 1.0)
     slippage_pips = 0.5
 
-    # 1. Fetch candles (Strictly Twelve Data in live mode; offline_data only in tests)
+    # 1. Fetch candles
     chart = None
-    if offline_data is None and twelve_data_api_key:
+    if is_gold and twelve_data_api_key:
         try:
             chart = fetch_twelve_data_chart(
                 symbol=canon,
                 interval=interval,
                 api_key=twelve_data_api_key,
                 offline_data=offline_data,
-                range_period=range_period,
             )
         except Exception:
             chart = None
