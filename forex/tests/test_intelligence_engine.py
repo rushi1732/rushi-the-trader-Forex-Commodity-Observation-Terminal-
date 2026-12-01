@@ -1,0 +1,351 @@
+"""Unit tests for the Milestone 6 Signal Intelligence Engine & Analytics.
+
+Verifies:
+- OHLCV candle validation (dedup, chronological sort, OHLC bounds, gap telemetry)
+- Multi-Timeframe Hierarchy (D1/H4/H1/M30/M15/M5 resampling, alignment, conflicts)
+- Market Regime & Volatility Classifier (trending, ranging gate elevation, extreme volatility guard)
+- Centralized 8-strategy weighted confluence & spatial correlation deduplication
+- Historical Institutional & Range Breakout backtest + chronological Walk-Forward IS/OOS
+- Genuine paper performance summary & dashboard API routes (/api/performance, /api/config, /api/observe)
+"""
+
+import json
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import HTTPServer
+
+from forex.data import validate_and_clean_candles
+from forex.mtf import resample_candles, analyze_multi_timeframe
+from forex.regime import detect_market_regime
+from forex.confluence import (
+    DEFAULT_STRATEGY_WEIGHTS,
+    normalize_strategy_weights,
+    evaluate_weighted_strategies,
+    summarize_strategy_conflicts,
+)
+from forex.divergence import detect_divergence
+from forex.fibonacci import analyze_fibonacci
+from forex.liquidity import analyze_liquidity, compute_session_and_daily_levels
+from forex.backtest import run_backtest, compute_paper_performance_summary
+from forex.observe import observe_pair
+from forex.dashboard import DashboardRequestHandler, HTML_TEMPLATE, PAPER_JOURNAL, RISK_CONFIG
+
+
+def _make_candles(n: int = 120, start_price: float = 2700.0, step: float = 0.4, base_ts: int = 1792483200):
+    candles = []
+    price = start_price
+    for i in range(n):
+        ts = base_ts + i * 300
+        o = round(price, 2)
+        c = round(price + step + (0.2 if i % 3 == 0 else -0.1), 2)
+        hi = round(max(o, c) + 0.65, 2)
+        lo = round(min(o, c) - 0.55, 2)
+        candles.append({
+            "timestamp": ts,
+            "time": ts,
+            "open": o,
+            "high": hi,
+            "low": lo,
+            "close": c,
+            "volume": 1200 + (i % 7) * 150,
+            "datetime_utc": f"2026-10-20 08:{i % 60:02d} UTC",
+        })
+        price = c
+    return candles
+
+
+def _candles_to_offline_yahoo(symbol: str, candles):
+    return {
+        symbol: {
+            "chart": {
+                "result": [{
+                    "meta": {"currency": "USD", "symbol": symbol},
+                    "timestamp": [c["timestamp"] for c in candles],
+                    "indicators": {"quote": [{
+                        "open": [c["open"] for c in candles],
+                        "high": [c["high"] for c in candles],
+                        "low": [c["low"] for c in candles],
+                        "close": [c["close"] for c in candles],
+                        "volume": [c["volume"] for c in candles],
+                    }]},
+                }],
+                "error": None,
+            }
+        }
+    }
+
+
+class TestIntelligenceEngine(unittest.TestCase):
+    def test_validate_and_clean_candles_dedup_sort_bounds_gaps(self):
+        base = 1792483200
+        raw = [
+            {"timestamp": base + 900, "open": 100.0, "high": 99.0, "low": 102.0, "close": 101.0, "volume": 10},  # gap + bad OHLC bounds
+            {"timestamp": base, "open": 98.0, "high": 99.0, "low": 97.5, "close": 98.5, "volume": 20},
+            {"timestamp": base + 300, "open": 98.5, "high": 99.5, "low": 98.0, "close": 99.0, "volume": 25},
+            {"timestamp": base + 300, "open": 98.6, "high": 99.6, "low": 98.1, "close": 99.1, "volume": 30},  # duplicate ts
+        ]
+        cleaned, quality = validate_and_clean_candles(raw, interval="5m")
+        self.assertEqual(len(cleaned), 3)
+        self.assertEqual([c["timestamp"] for c in cleaned], [base, base + 300, base + 900])
+        self.assertEqual(cleaned[1]["close"], 99.1)  # latest duplicate wins
+        self.assertGreaterEqual(cleaned[-1]["high"], cleaned[-1]["close"])
+        self.assertLessEqual(cleaned[-1]["low"], cleaned[-1]["open"])
+        self.assertEqual(quality["duplicates_removed"], 1)
+        self.assertGreaterEqual(quality["missing_bars_count"], 1)
+        self.assertTrue(quality["is_reliable"])
+
+    def test_mtf_hierarchy_and_conflict_detection(self):
+        # 240 x 5m bars = 20 hours (provides M5, M15, M30, H1, H4 + D1 fallback proxy/bars)
+        bull = _make_candles(n=240, start_price=2650.0, step=0.45)
+        mtf_bull = analyze_multi_timeframe(bull, symbol="XAU/USD", base_interval="5m")
+        self.assertIn("higher_timeframe", mtf_bull)
+        self.assertIn("intermediate_timeframe", mtf_bull)
+        self.assertIn("entry_timeframe", mtf_bull)
+        for tf_key in ("D1", "H4", "H1", "M30", "M15", "M5"):
+            self.assertIn(tf_key, mtf_bull["timeframes"])
+        self.assertGreaterEqual(mtf_bull["alignment_score"], 55.0)
+        self.assertEqual(mtf_bull["dominant_direction"], "BULLISH")
+
+        # Strong uptrend followed by sudden short-term drop -> LTF vs HTF conflict
+        mixed = _make_candles(n=200, start_price=2650.0, step=0.55)
+        last_close = mixed[-1]["close"]
+        last_ts = mixed[-1]["timestamp"]
+        for k in range(1, 20):
+            ts = last_ts + k * 300
+            o = round(last_close, 2)
+            c = round(last_close - 1.2, 2)
+            mixed.append({
+                "timestamp": ts, "time": ts,
+                "open": o, "high": o + 0.3, "low": c - 0.3, "close": c,
+                "volume": 1500,
+            })
+            last_close = c
+        mtf_conflict = analyze_multi_timeframe(mixed, symbol="XAU/USD", base_interval="5m")
+        self.assertTrue(mtf_conflict["has_conflicts"] or mtf_conflict["htf_bias"] != mtf_conflict["etf_bias"])
+
+    def test_regime_classifier_trending_ranging_and_extreme(self):
+        trending = _make_candles(n=90, start_price=2680.0, step=0.9)
+        reg_trend = detect_market_regime(trending, symbol="XAU/USD")
+        self.assertIn("Bullish", reg_trend["regime"])
+        self.assertFalse(reg_trend["is_abnormal_volatility"])
+
+        # Sideways range
+        ranging = []
+        base_ts = 1792483200
+        for i in range(90):
+            offset = (i % 4 - 1.5) * 0.6
+            o = 2700.0 + offset
+            c = 2700.0 - offset * 0.5
+            ranging.append({
+                "timestamp": base_ts + i * 300, "time": base_ts + i * 300,
+                "open": o, "high": 2701.8, "low": 2698.2, "close": c, "volume": 1000,
+            })
+        reg_range = detect_market_regime(ranging, symbol="XAU/USD")
+        self.assertGreaterEqual(reg_range["recommended_min_confluence"], 70)
+
+        # Extreme spike (>3x baseline ATR over trailing window)
+        extreme = _make_candles(n=80, start_price=2700.0, step=0.1)
+        for idx in range(-5, 0):
+            extreme[idx]["high"] = extreme[idx]["open"] + 25.0
+            extreme[idx]["low"] = extreme[idx]["open"] - 25.0
+        reg_ext = detect_market_regime(extreme, symbol="XAU/USD")
+        self.assertTrue(reg_ext["is_abnormal_volatility"])
+        self.assertEqual(reg_ext["volatility_condition"], "EXTREME")
+
+    def test_strategy_weights_and_correlation_deduplication(self):
+        norm = normalize_strategy_weights({"smc_structure": 40.0})
+        self.assertAlmostEqual(sum(norm.values()), 100.0, places=1)
+        self.assertAlmostEqual(sum(DEFAULT_STRATEGY_WEIGHTS.values()), 100.0, places=1)
+
+        # Synthesize overlapping OB/FVG + OTE + Sweep + Heatmap all bullish near 2700.0
+        cur_p = 2700.0
+        smc_stub = {
+            "trend": "BULLISH",
+            "structure": {"latest_bos": {"price": 2702.0, "direction": "BULLISH"}},
+            "order_blocks": {"inside_order_block": {"type": "BULLISH_OB", "top": 2701.0, "bottom": 2699.0, "mean_threshold": 2700.0}},
+            "fvgs": {"inside_fvg": None, "nearest_bullish": {"top": 2701.0, "bottom": 2699.2, "mitigated": False}},
+            "ob_fvg_confluences": [{"direction": "BULLISH", "type": "BULLISH_OB_FVG_CONFLUENCE"}],
+            "dealing_range": {"zone": "DISCOUNT"},
+        }
+        fib_stub = {
+            "zone": "DISCOUNT",
+            "in_ote_zone": True,
+            "ote_sweet_spot": 2700.05,
+            "equilibrium": 2705.0,
+        }
+        liq_stub = {
+            "sweeps": {
+                "has_bullish_sweep": True,
+                "has_bearish_sweep": False,
+                "latest_sweep": {"type": "BULLISH_SWEEP", "level_price": 2699.8, "reclaim_confirmed": True},
+            },
+            "ssl_target": 2699.8,
+            "bsl_target": 2715.0,
+            "daily_and_session_levels": {"pdh": 2720.0, "pdl": 2695.0},
+            "heatmap": {
+                "magnet_bias": "BULLISH_MAGNET",
+                "hottest_ssl": {"mid_price": 2699.9, "intensity": 88},
+                "hottest_bsl": {"mid_price": 2715.0, "intensity": 92},
+                "magnet_target": 2715.0,
+                "data_type": "ESTIMATED_OHLCV_LIQUIDITY_PROXY",
+                "is_real_orderbook": False,
+            },
+        }
+        ict_stub = {
+            "killzones": {"is_killzone_active": True, "is_london_ny_overlap": True, "active_killzones": [{"name": "NY Open"}]},
+            "judas_swing": {"detected": False},
+        }
+        div_stub = {"detected": True, "bias": "BUY", "is_continuation": True, "description": "Hidden Bullish Divergence"}
+        mtf_stub = {"dominant_direction": "BULLISH", "htf_bias": "BULLISH", "itf_bias": "BULLISH", "etf_bias": "BULLISH", "alignment_score": 88.0, "summary": "All Bullish"}
+        reg_stub = {"regime": "Strong Bullish Trend", "volatility_condition": "NORMAL", "recommended_min_confluence": 65}
+
+        eval_res = evaluate_weighted_strategies(
+            symbol="XAU/USD",
+            current_price=cur_p,
+            atr=2.0,
+            decimals=2,
+            timestamp_utc="2026-10-20 14:00:00 UTC",
+            smc_data=smc_stub,
+            fib_data=fib_stub,
+            liq_data=liq_stub,
+            ict_data=ict_stub,
+            div_data=div_stub,
+            mtf_data=mtf_stub,
+            regime_data=reg_stub,
+        )
+        self.assertEqual(len(eval_res["strategies"]), 8)
+        self.assertGreater(eval_res["correlation_discount_total"], 0.0)
+        self.assertTrue(len(eval_res["correlation_adjustments"]) >= 1)
+        part = summarize_strategy_conflicts(eval_res["strategies"], "BUY")
+        self.assertGreaterEqual(len(part["confirming"]), 6)
+
+    def test_divergence_and_heatmap_honesty_invariants(self):
+        candles = _make_candles(n=60, start_price=2700.0, step=0.35)
+        div = detect_divergence(candles)
+        self.assertEqual(div["role"], "SUPPORTING_CONFIRMATION")
+        self.assertFalse(div["is_independent_trigger"])
+        self.assertGreaterEqual(div["pivot_confirm_bars"], 2)
+
+        fib = analyze_fibonacci(candles)
+        self.assertIn("0.705", fib["levels"])
+        self.assertIn("0.707", fib["levels"])
+
+        liq = analyze_liquidity(candles, symbol="XAU/USD")
+        self.assertEqual(liq["heatmap"]["data_type"], "ESTIMATED_OHLCV_LIQUIDITY_PROXY")
+        self.assertFalse(liq["heatmap"]["is_real_orderbook"])
+        self.assertIn("daily_and_session_levels", liq)
+
+        pdh_pdl = compute_session_and_daily_levels(candles)
+        self.assertIsNotNone(pdh_pdl["prev_session_high"])
+
+    def test_backtest_institutional_walk_forward_and_paper_perf(self):
+        candles = _make_candles(n=120, start_price=2680.0, step=0.5)
+        offline = _candles_to_offline_yahoo("GC=F", candles)
+        res = run_backtest(
+            symbol="XAU/USD",
+            interval="5m",
+            offline_data=offline,
+            mode="institutional",
+            walk_forward=True,
+        )
+        self.assertEqual(res["status"], "COMPLETED")
+        self.assertEqual(res["mode"], "institutional")
+        self.assertIsNotNone(res["walk_forward"])
+        self.assertIn("in_sample", res["walk_forward"])
+        self.assertIn("out_of_sample", res["walk_forward"])
+        self.assertIn("expectancy_r", res["metrics"])
+        self.assertIn("avg_rr", res["metrics"])
+        self.assertIn("buy_vs_sell", res["metrics"])
+
+        empty_perf = compute_paper_performance_summary([])
+        self.assertEqual(empty_perf["closed_trades"], 0)
+        self.assertIsNone(empty_perf["win_rate_pct"])
+
+        sample_journal = [
+            {"id": "1", "side": "BUY", "status": "TARGET HIT", "pnl_usd": 100.0, "risk_usd": 50.0, "timestamp": "2026-10-20 13:00 UTC"},
+            {"id": "2", "side": "SELL", "status": "SL HIT", "pnl_usd": -50.0, "risk_usd": 50.0, "timestamp": "2026-10-20 15:00 UTC"},
+        ]
+        perf = compute_paper_performance_summary(sample_journal)
+        self.assertEqual(perf["closed_trades"], 2)
+        self.assertEqual(perf["wins"], 1)
+        self.assertEqual(perf["losses"], 1)
+        self.assertEqual(perf["net_pnl_usd"], 50.0)
+        self.assertEqual(perf["win_rate_pct"], 50.0)
+
+
+class TestIntelligenceDashboardAPI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        candles = _make_candles(n=90, start_price=2710.0, step=0.4, base_ts=int(time.time()) - 90 * 300)
+        offline_gold = _candles_to_offline_yahoo("GC=F", candles)
+        DashboardRequestHandler.OFFLINE_DATA = {
+            "GC=F": offline_gold["GC=F"],
+            "XAU/USD": offline_gold["GC=F"],
+        }
+        cls.server = HTTPServer(("127.0.0.1", 0), DashboardRequestHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        DashboardRequestHandler.OFFLINE_DATA = None
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_new_endpoints_and_ui_sync(self):
+        base = f"http://127.0.0.1:{self.port}"
+        with urllib.request.urlopen(f"{base}/api/performance", timeout=5) as r:
+            perf = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(perf["paper_mode"])
+        self.assertIn("closed_trades", perf)
+
+        req = urllib.request.Request(
+            f"{base}/api/config",
+            data=json.dumps({"min_reward_risk": 2.5, "max_signals_per_session": 4}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            cfg_res = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(cfg_res["success"])
+        self.assertEqual(RISK_CONFIG["min_reward_risk"], 2.5)
+        self.assertEqual(RISK_CONFIG["max_signals_per_session"], 4)
+        # Restore defaults
+        RISK_CONFIG["min_reward_risk"] = 2.0
+        RISK_CONFIG["max_signals_per_session"] = 5
+
+        with urllib.request.urlopen(f"{base}/api/backtest?symbol=XAU/USD&interval=5m&mode=institutional&walk_forward=true", timeout=10) as r:
+            bt = json.loads(r.read().decode("utf-8"))
+        self.assertEqual(bt["mode"], "institutional")
+        self.assertIn("walk_forward", bt)
+
+        with urllib.request.urlopen(f"{base}/api/institutional?symbol=XAU/USD&interval=5m", timeout=10) as r:
+            inst = json.loads(r.read().decode("utf-8"))
+        self.assertIn("mtf", inst)
+        self.assertIn("regime", inst)
+        self.assertIn("strategy_breakdown", inst)
+
+        # HTML_TEMPLATE checks: required widgets synced and zero em dashes
+        self.assertNotIn("\u2014", HTML_TEMPLATE)
+        for token in ("dataPausedBanner", "mtfHierarchyStrip", "whyGeneratedBody", "whyRejectedBody", "btMode", "cfgMinRR"):
+            self.assertIn(token, HTML_TEMPLATE)
+
+    def test_stale_data_pauses_signal_engine(self):
+        # Old candles (2020) while not marked as offline test -> stale feed trigger
+        stale_candles = _make_candles(n=60, start_price=1900.0, step=0.2, base_ts=1580000000)
+        obs = observe_pair(
+            "XAU/USD",
+            interval="5m",
+            offline_data=_candles_to_offline_yahoo("GC=F", stale_candles),
+            is_offline_test=False,
+        )
+        self.assertEqual(obs["status"], "NO SIGNAL")
+        self.assertTrue(obs["signal_engine_paused"])
+        self.assertIn("DATA UNAVAILABLE - SIGNAL ENGINE PAUSED", obs["reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()

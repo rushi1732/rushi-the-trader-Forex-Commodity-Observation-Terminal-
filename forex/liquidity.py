@@ -130,12 +130,18 @@ def detect_liquidity_sweeps(
         c_low = c["low"]
 
         # Check BSL Sweeps (Bearish Turtle Soup)
+        c_open = c.get("open", c_close)
+        c_rng = max(1e-6, c_high - c_low)
+        upper_wick_ratio = (c_high - max(c_open, c_close)) / c_rng
+        lower_wick_ratio = (min(c_open, c_close) - c_low) / c_rng
+
         for lvl in levels_to_test:
-            if lvl["type"] in ("BSL", "EQH", "HIGH") and lvl["index"] < i - 1:
+            if lvl["type"] in ("BSL", "EQH", "HIGH", "PDH") and lvl["index"] < i - 1:
                 ref_price = lvl["price"]
-                # Condition: High broke above reference, but Close failed and closed BELOW reference
+                # Condition: High broke above reference, and candle RECLAIMED inside BELOW reference
                 if c_high > ref_price and c_close < ref_price:
                     sweep_pips = to_pips(symbol, c_high - ref_price)
+                    reclaim_confirmed = (upper_wick_ratio >= 0.30) or (c_close < c_open)
                     if sweep_pips >= 0.5:  # meaningful sweep
                         sweeps.append({
                             "type": "BEARISH_BSL_SWEEP",
@@ -144,17 +150,19 @@ def detect_liquidity_sweeps(
                             "high_wick": c_high,
                             "close_price": c_close,
                             "sweep_pips": round(sweep_pips, 1),
+                            "reclaim_confirmed": reclaim_confirmed,
                             "candle_index": i,
                             "timestamp": c.get("timestamp"),
-                            "description": f"Buy-Side Liquidity swept by {sweep_pips:.1f} pips at {ref_price} (Stop Hunt / Fakeout)",
+                            "description": f"Buy-Side Liquidity swept by {sweep_pips:.1f} pips at {ref_price} (Stop Hunt / Reclaim)",
                         })
 
             # Check SSL Sweeps (Bullish Turtle Soup)
-            if lvl["type"] in ("SSL", "EQL", "LOW") and lvl["index"] < i - 1:
+            if lvl["type"] in ("SSL", "EQL", "LOW", "PDL") and lvl["index"] < i - 1:
                 ref_price = lvl["price"]
-                # Condition: Low broke below reference, but Close rejected and closed ABOVE reference
+                # Condition: Low broke below reference, and candle RECLAIMED inside ABOVE reference
                 if c_low < ref_price and c_close > ref_price:
                     sweep_pips = to_pips(symbol, ref_price - c_low)
+                    reclaim_confirmed = (lower_wick_ratio >= 0.30) or (c_close > c_open)
                     if sweep_pips >= 0.5:
                         sweeps.append({
                             "type": "BULLISH_SSL_SWEEP",
@@ -163,9 +171,10 @@ def detect_liquidity_sweeps(
                             "low_wick": c_low,
                             "close_price": c_close,
                             "sweep_pips": round(sweep_pips, 1),
+                            "reclaim_confirmed": reclaim_confirmed,
                             "candle_index": i,
                             "timestamp": c.get("timestamp"),
-                            "description": f"Sell-Side Liquidity swept by {sweep_pips:.1f} pips at {ref_price} (Stop Hunt / Fakeout)",
+                            "description": f"Sell-Side Liquidity swept by {sweep_pips:.1f} pips at {ref_price} (Stop Hunt / Reclaim)",
                         })
 
     latest_sweep = sweeps[-1] if sweeps else None
@@ -177,6 +186,40 @@ def detect_liquidity_sweeps(
         "latest_sweep": latest_sweep,
         "has_bullish_sweep": has_bullish,
         "has_bearish_sweep": has_bearish,
+    }
+
+
+def compute_session_and_daily_levels(candles: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Derive Previous Day High/Low (PDH/PDL) and Prior Session High/Low from OHLCV history."""
+    if not candles:
+        return {"pdh": None, "pdl": None, "prev_session_high": None, "prev_session_low": None}
+
+    by_day: Dict[str, List[Dict[str, Any]]] = {}
+    for c in candles:
+        ts = int(c.get("timestamp") or c.get("time") or 0)
+        if ts <= 0:
+            continue
+        day_key = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+        by_day.setdefault(day_key, []).append(c)
+
+    sorted_days = sorted(by_day.keys())
+    pdh = None
+    pdl = None
+    if len(sorted_days) >= 2:
+        prev_day = by_day[sorted_days[-2]]
+        pdh = max(c["high"] for c in prev_day)
+        pdl = min(c["low"] for c in prev_day)
+
+    # Prior session window (~20 to 40 bars prior to current 15-bar window)
+    prev_win = candles[-45:-15] if len(candles) >= 35 else candles[: max(1, len(candles) // 2)]
+    prev_sess_h = max(c["high"] for c in prev_win) if prev_win else None
+    prev_sess_l = min(c["low"] for c in prev_win) if prev_win else None
+
+    return {
+        "pdh": round(pdh, 5) if pdh is not None else None,
+        "pdl": round(pdl, 5) if pdl is not None else None,
+        "prev_session_high": round(prev_sess_h, 5) if prev_sess_h is not None else None,
+        "prev_session_low": round(prev_sess_l, 5) if prev_sess_l is not None else None,
     }
 
 
@@ -194,6 +237,7 @@ def analyze_liquidity(
 
     live_price = float(current_price if current_price is not None else candles[-1]["close"])
     eq_pools = find_equal_highs_and_lows(candles, symbol)
+    daily_levels = compute_session_and_daily_levels(candles)
 
     # Key external liquidity levels
     key_levels = []
@@ -207,6 +251,10 @@ def analyze_liquidity(
             key_levels.append({"type": "BSL", "price": asian_range["asian_high"], "index": 0})
         if asian_range.get("asian_low"):
             key_levels.append({"type": "SSL", "price": asian_range["asian_low"], "index": 0})
+    if daily_levels.get("pdh"):
+        key_levels.append({"type": "PDH", "price": daily_levels["pdh"], "index": 0})
+    if daily_levels.get("pdl"):
+        key_levels.append({"type": "PDL", "price": daily_levels["pdl"], "index": 0})
 
     sweep_analysis = detect_liquidity_sweeps(candles, symbol, key_levels=key_levels)
 
@@ -226,6 +274,7 @@ def analyze_liquidity(
         current_price=live_price,
         asian_range=asian_range,
         eq_pools=eq_pools,
+        daily_levels=daily_levels,
     )
 
     return {
@@ -237,6 +286,7 @@ def analyze_liquidity(
         "dist_ssl_pips": round(dist_ssl_pips, 1),
         "equal_highs": eq_pools["eqh"],
         "equal_lows": eq_pools["eql"],
+        "daily_and_session_levels": daily_levels,
         "sweeps": sweep_analysis,
         "heatmap": heatmap,
     }
@@ -249,6 +299,7 @@ def compute_liquidity_heatmap(
     asian_range: Optional[Dict[str, Any]] = None,
     eq_pools: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     num_bins: int = 24,
+    daily_levels: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Computes an institutional Liquidity Heatmap across recent price levels.
@@ -342,6 +393,18 @@ def compute_liquidity_heatmap(
             _add_heat(float(asian_range["asian_high"]), 4.2, vol_w=1.4, is_touch=False)
         if asian_range.get("asian_low"):
             _add_heat(float(asian_range["asian_low"]), 4.2, vol_w=1.4, is_touch=False)
+
+    # Previous Day High / Low (PDH/PDL) & Prior Session Levels Boost
+    if daily_levels is None:
+        daily_levels = compute_session_and_daily_levels(candles)
+    if daily_levels.get("pdh"):
+        _add_heat(float(daily_levels["pdh"]), 4.8, vol_w=1.4, is_touch=False)
+    if daily_levels.get("pdl"):
+        _add_heat(float(daily_levels["pdl"]), 4.8, vol_w=1.4, is_touch=False)
+    if daily_levels.get("prev_session_high"):
+        _add_heat(float(daily_levels["prev_session_high"]), 3.0, vol_w=1.2, is_touch=False)
+    if daily_levels.get("prev_session_low"):
+        _add_heat(float(daily_levels["prev_session_low"]), 3.0, vol_w=1.2, is_touch=False)
 
     # Psychological round levels boost (Gold $10/$25, BTC $500/$1000)
     psych_step = 500.0 if is_btc else (10.0 if is_gold else (0.50 if "JPY" in symbol else 0.0050))
@@ -450,5 +513,13 @@ def compute_liquidity_heatmap(
         "imbalance_pct": imbalance_pct,
         "magnet_bias": magnet_bias,
         "magnet_target": magnet_target,
+        "pdh": daily_levels.get("pdh") if daily_levels else None,
+        "pdl": daily_levels.get("pdl") if daily_levels else None,
+        "data_type": "ESTIMATED_OHLCV_LIQUIDITY_PROXY",
+        "is_real_orderbook": False,
+        "methodology_note": (
+            "Estimated OHLCV liquidity cluster proxy (swing pivots, Equal Highs/Lows, "
+            "PDH/PDL, session extremes, volume weighting). Not exchange L2 order-book depth."
+        ),
     }
 

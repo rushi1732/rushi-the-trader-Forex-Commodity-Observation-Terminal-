@@ -44,7 +44,9 @@ from .smc import analyze_smc
 from .fibonacci import analyze_fibonacci
 from .liquidity import analyze_liquidity
 from .ict import analyze_ict
-from .data import aggregate_5m_to_15m
+from .data import aggregate_5m_to_15m, validate_and_clean_candles
+from .regime import detect_market_regime
+from .mtf import analyze_multi_timeframe
 
 BANNER_FOREX = """
 ========================================================================================
@@ -125,6 +127,8 @@ class SignalStateManager:
     def __init__(self) -> None:
         self._active_signals: Dict[str, Dict[str, Any]] = {}
         self._cooldown: Dict[str, Dict[str, Any]] = {}
+        self._session_signal_counts: Dict[str, int] = {}
+        self._consecutive_losses: Dict[str, int] = {}
         self._lock = threading.Lock()
 
     def reset(self, symbol: Optional[str] = None) -> None:
@@ -133,9 +137,14 @@ class SignalStateManager:
                 canon = normalize_symbol(symbol)
                 self._active_signals.pop(canon, None)
                 self._cooldown.pop(canon, None)
+                self._consecutive_losses.pop(canon, None)
+                for k in [key for key in self._session_signal_counts if key.startswith(canon + "|")]:
+                    self._session_signal_counts.pop(k, None)
             else:
                 self._active_signals.clear()
                 self._cooldown.clear()
+                self._session_signal_counts.clear()
+                self._consecutive_losses.clear()
 
     def get_active_signal(self, symbol: str) -> Optional[Dict[str, Any]]:
         canon = normalize_symbol(symbol)
@@ -159,11 +168,17 @@ class SignalStateManager:
         confluence_signal: Optional[Dict[str, Any]] = None,
         status_reason: Optional[str] = None,
         is_offline_test: bool = False,
+        risk_limits: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         canon = normalize_symbol(symbol)
         decimals = 2 if ("XAU" in canon or "BTC" in canon) else (2 if "JPY" in canon else 4)
         pip_size = 0.10 if "XAU" in canon else (1.0 if "BTC" in canon else (0.01 if "JPY" in canon else 0.0001))
         candles = candles or []
+        risk_limits = risk_limits or {}
+        max_signals_per_session = int(risk_limits.get("max_signals_per_session", 5) or 5)
+        daily_loss_limit_usd = float(risk_limits.get("daily_loss_limit_usd", 150.0) or 150.0)
+        daily_realized_pnl_usd = float(risk_limits.get("daily_realized_pnl_usd", 0.0) or 0.0)
+        session_date_key = f"{canon}|{now_et.strftime('%Y-%m-%d')}"
 
         # 1. Closed market enforcement (Req 8 & 10)
         if not is_open:
@@ -237,7 +252,9 @@ class SignalStateManager:
                     "timestamp_utc": "--",
                     "is_market_open": True,
                     "is_fresh": False,
-                    "reason": status_reason or "Market data feed is stale.",
+                    "signal_engine_paused": True,
+                    "reason": status_reason or "DATA UNAVAILABLE - SIGNAL ENGINE PAUSED: Market data feed is stale.",
+                    "why_rejected": [status_reason or "DATA UNAVAILABLE - SIGNAL ENGINE PAUSED: Feed is stale or unreliable."],
                     "candle_close_confirmed": False,
                     "paper_mode": True,
                     "disclaimer": "SIMULATED PAPER OBSERVATION ONLY  -  ZERO BROKER CONNECTIONS",
@@ -419,12 +436,17 @@ class SignalStateManager:
                 is_t1_hit = bool(active.get("tp1_hit"))
                 with self._lock:
                     self._active_signals.pop(canon, None)
+                    inv_reason_code = "TP1_HIT" if is_t1_hit else ("BE_HIT" if (is_sl_hit and is_be_hit) else ("SL_HIT" if is_sl_hit else "INVALIDATED"))
                     self._cooldown[canon] = {
                         "invalidated_side": side,
                         "invalidated_at": now_utc.timestamp(),
                         "candle_ts": candles[-1].get("timestamp", 0) if candles else 0,
-                        "reason": "TP1_HIT" if is_t1_hit else ("BE_HIT" if (is_sl_hit and is_be_hit) else ("SL_HIT" if is_sl_hit else "INVALIDATED")),
+                        "reason": inv_reason_code,
                     }
+                    if is_tp2_hit or is_t1_hit:
+                        self._consecutive_losses[canon] = 0
+                    elif is_sl_hit and not is_be_hit:
+                        self._consecutive_losses[canon] = self._consecutive_losses.get(canon, 0) + 1
                 inv_text = "Cross-asset anomaly invalidated" if is_price_insane else (
                     f"Take Profit 2 target completed at {tp2}" if is_tp2_hit else (
                         (f"Take Profit 1 completed (Trailing profit locked at {sl})" if is_t1_hit else (
@@ -567,12 +589,29 @@ class SignalStateManager:
             candidate_factors = ["Candle closed beyond breakout boundary in valid entry zone"]
             candidate_reason = f"Confirmed {b_side} signal: completed candle closed beyond setup boundary. 2R target planned."
 
-        # Cooldown check:
+        # Cooldown & Risk Safety Checks:
         # 1. Anti-Whiplash Reversal Protection: Enforce at least 3 confirmed candles (15m) cooldown before reversing direction
-        # 2. Circuit Breaker after Stop Loss hit: Enforce 3-bar (15m) cooldown to prevent consecutive losses
+        # 2. Circuit Breaker after Stop Loss hit: Enforce 3-bar (or 6-bar on >=2 consecutive losses) cooldown
+        # 3. Daily simulated loss limit & max session signal limit enforcement
+        risk_block_reason: Optional[str] = None
+        if candidate_action and not is_offline_test:
+            if daily_realized_pnl_usd <= -abs(daily_loss_limit_usd):
+                candidate_action = None
+                risk_block_reason = (
+                    f"[DAILY LOSS GUARD] Daily simulated loss limit reached "
+                    f"(${daily_realized_pnl_usd:.2f} <= -${daily_loss_limit_usd:.2f})."
+                )
+            elif self._session_signal_counts.get(session_date_key, 0) >= max_signals_per_session:
+                candidate_action = None
+                risk_block_reason = (
+                    f"[SESSION CAP GUARD] Max signals for session reached "
+                    f"({self._session_signal_counts.get(session_date_key, 0)}/{max_signals_per_session})."
+                )
+
         if candidate_action and not is_offline_test:
             with self._lock:
                 cooldown = self._cooldown.get(canon)
+                consec_losses = self._consecutive_losses.get(canon, 0)
             if cooldown:
                 last_inv_side = cooldown.get("invalidated_side")
                 last_candle_cd = cooldown.get("candle_ts", 0)
@@ -589,10 +628,16 @@ class SignalStateManager:
                 if last_inv_side and last_inv_side != candidate_action:
                     if bars_passed < 3:
                         candidate_action = None
-                # 2. Re-entry Circuit Breaker after SL hit on same side: Prohibit retrying within 3 bars
+                        risk_block_reason = f"[ANTI-WHIPLASH GUARD] Direction reversal blocked for 3 bars ({bars_passed}/3 passed)."
+                # 2. Re-entry Circuit Breaker after SL hit on same side: Prohibit retrying within cooldown
                 elif cd_reason == "SL_HIT" and last_inv_side == candidate_action:
-                    if bars_passed < 3:
+                    req_bars = 6 if consec_losses >= 2 else 3
+                    if bars_passed < req_bars:
                         candidate_action = None
+                        risk_block_reason = (
+                            f"[LOSS COOLDOWN GUARD] SL circuit breaker active ({bars_passed}/{req_bars} bars passed, "
+                            f"consecutive losses: {consec_losses})."
+                        )
 
         # Strict Technical Bias & HTF Alignment Gate (Card 2 vs Card 3 Consistency)
         # Card 2 Technical Bias vetoes candidate actions unless candidate is Elite A+ (score >= 80)
@@ -667,7 +712,9 @@ class SignalStateManager:
             if candidate_strategy is None or candidate_strategy == "--":
                 candidate_strategy = f"SMC / ICT Confluence ({candidate_grade or 'Grade B'} - {candidate_score or 60}%)"
 
-            # Confirm and latch new signal
+            # Confirm and latch new signal (frozen, non-repainting metadata + explainability)
+            exp_dt_et = now_et + timedelta(minutes=90)
+            conf_why_gen = (confluence_signal or {}).get("why_generated") or candidate_factors
             new_sig = {
                 "action": candidate_action,
                 "status_label": f"{candidate_action} CONFIRMED",
@@ -677,6 +724,7 @@ class SignalStateManager:
                 "entry_reference": candidate_entry,
                 "stop_loss": candidate_sl,
                 "initial_stop_loss": candidate_sl,
+                "invalidation_level": candidate_sl,
                 "is_breakeven_protected": False,
                 "tp1_hit": False,
                 "take_profit": candidate_tp1,
@@ -692,14 +740,23 @@ class SignalStateManager:
                 "confluence_score": candidate_score,
                 "grade": candidate_grade,
                 "confluence_factors": candidate_factors,
+                "why_generated": conf_why_gen,
+                "why_rejected": [],
+                "strategy_breakdown": (confluence_signal or {}).get("strategy_breakdown", []),
+                "confirming_strategies": (confluence_signal or {}).get("confirming_strategies", []),
+                "conflicting_strategies": (confluence_signal or {}).get("conflicting_strategies", []),
+                "mtf": (confluence_signal or {}).get("mtf"),
+                "regime": (confluence_signal or {}).get("regime"),
                 "confirmed_candle_ts": confirmed_candle_ts,
                 "created_timestamp": now_utc.timestamp(),
                 "confirmed_at_et": now_et.strftime("%Y-%m-%d %H:%M:%S ET"),
+                "expires_at_et": exp_dt_et.strftime("%Y-%m-%d %H:%M:%S ET"),
                 "initial_scan_dir": scan_dir,
                 "timestamp_et": now_et.strftime("%Y-%m-%d %H:%M:%S ET"),
                 "timestamp_utc": now_utc.strftime("%Y-%m-%d %H:%M:%S UTC"),
                 "is_market_open": True,
                 "is_fresh": True,
+                "signal_engine_paused": False,
                 "reason": candidate_reason,
                 "candle_close_confirmed": True,
                 "paper_mode": True,
@@ -708,6 +765,7 @@ class SignalStateManager:
             if not is_offline_test:
                 with self._lock:
                     self._active_signals[canon] = new_sig
+                    self._session_signal_counts[session_date_key] = self._session_signal_counts.get(session_date_key, 0) + 1
             return new_sig
 
         # 6. No confirmed signal: determine WAITING FOR ENTRY ZONE vs NO SIGNAL (Req 8)
@@ -726,7 +784,12 @@ class SignalStateManager:
             has_potential_setup = True
 
         status_lbl = "WAITING FOR ENTRY ZONE" if has_potential_setup else "NO SIGNAL"
-        final_rsn = wait_reason if has_potential_setup else (status_reason or "No valid institutional setup detected. Market in consolidation.")
+        final_rsn = risk_block_reason or (wait_reason if has_potential_setup else (status_reason or "No valid institutional setup detected. Market in consolidation."))
+        why_rej_list = list((confluence_signal or {}).get("why_rejected") or [])
+        if risk_block_reason:
+            why_rej_list = [risk_block_reason] + why_rej_list
+        if not why_rej_list:
+            why_rej_list = [final_rsn]
 
         return {
             "action": "NO SIGNAL",
@@ -749,10 +812,14 @@ class SignalStateManager:
             "confluence_score": None,
             "grade": None,
             "confluence_factors": [],
+            "why_generated": [],
+            "why_rejected": why_rej_list,
+            "invalidation_level": None,
             "timestamp_et": "--",
             "timestamp_utc": "--",
             "is_market_open": True,
             "is_fresh": True,
+            "signal_engine_paused": False,
             "reason": final_rsn,
             "candle_close_confirmed": False,
             "paper_mode": True,
@@ -783,6 +850,7 @@ def build_auto_signal(
     confluence_signal: Optional[Dict[str, Any]] = None,
     candles: Optional[List[Dict[str, Any]]] = None,
     is_offline_test: bool = False,
+    risk_limits: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build or maintain an authentic automatic paper trading signal from persistent state."""
     return SIGNAL_STATE_MANAGER.process(
@@ -800,6 +868,7 @@ def build_auto_signal(
         confluence_signal=confluence_signal,
         status_reason=status_reason,
         is_offline_test=is_offline_test,
+        risk_limits=risk_limits,
     )
 
 
@@ -813,6 +882,7 @@ def observe_pair(
     slippage_pips: float = 0.5,
     live_tick: Optional[Dict[str, Any]] = None,
     is_offline_test: Optional[bool] = None,
+    strategy_weights: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
     Run full live-market observation analysis for a single pair in paper mode.
@@ -876,6 +946,20 @@ def observe_pair(
         chart = {"candles": []}
 
     candles = chart.get("candles", [])
+    data_quality = chart.get("data_quality")
+    if data_quality is None and candles:
+        candles, data_quality = validate_and_clean_candles(candles, interval=interval)
+    elif data_quality is None:
+        data_quality = {
+            "total_raw": 0,
+            "total_clean": 0,
+            "duplicates_removed": 0,
+            "invalid_bars_dropped": 0,
+            "missing_bars_count": 0,
+            "completeness_pct": 0.0,
+            "is_reliable": False,
+            "anomalies": ["Feed returned no candle bars"],
+        }
 
     # If live spot tick is supplied, reconcile candle series to spot price scale
     if live_tick and isinstance(live_tick, dict):
@@ -911,7 +995,7 @@ def observe_pair(
                     candles[-1]["low"] = spot_mid
 
     if not candles:
-        reason_msg = "No candle data returned from indicative data feed."
+        reason_msg = "DATA UNAVAILABLE - SIGNAL ENGINE PAUSED: No candle data returned from market feed."
         auto_sig = build_auto_signal(
             symbol=canon,
             timeframe=interval,
@@ -924,8 +1008,13 @@ def observe_pair(
         return {
             "symbol": canon,
             "status": "NO SIGNAL",
+            "feed_status": "DATA UNAVAILABLE - SIGNAL ENGINE PAUSED",
+            "feed_reliable": False,
+            "signal_engine_paused": True,
+            "data_quality": data_quality,
             "source": source_label,
             "reason": reason_msg,
+            "why_rejected": [reason_msg],
             "timestamp_et": now_et.strftime("%Y-%m-%d %H:%M:%S ET"),
             "paper_mode": True,
             "disclaimer": disclaimer_text,
@@ -958,6 +1047,9 @@ def observe_pair(
         bid, ask = calc_spread_prices(canon, latest_close, spread_pips)
 
     candles_15m = aggregate_5m_to_15m(candles) if candles and len(candles) >= 15 else None
+    min_rr_cfg = float((config or {}).get("min_reward_risk", 2.0) or 2.0)
+    if min_rr_cfg < 1.5:
+        min_rr_cfg = 2.0
     confluence_sig = evaluate_confluence_signal(
         symbol=canon,
         candles=candles,
@@ -968,6 +1060,8 @@ def observe_pair(
         live_spread_pips=spread_pips,
         offline_data=offline_data,
         live_price=latest_close,
+        strategy_weights=strategy_weights,
+        min_rr=min_rr_cfg,
     )
 
     # 3. Market Closed or Stale Data Guard
@@ -1011,7 +1105,7 @@ def observe_pair(
         }
 
     if not is_fresh:
-        reason_msg = f"Indicative data is stale ({freshness_reason}). Waiting for active session ticks."
+        reason_msg = f"DATA UNAVAILABLE - SIGNAL ENGINE PAUSED: Indicative data is stale ({freshness_reason}). Waiting for active session ticks."
         auto_sig = build_auto_signal(
             symbol=canon,
             timeframe=interval,
@@ -1026,7 +1120,12 @@ def observe_pair(
         return {
             "symbol": canon,
             "status": "NO SIGNAL",
+            "feed_status": "DATA UNAVAILABLE - SIGNAL ENGINE PAUSED",
+            "feed_reliable": False,
+            "signal_engine_paused": True,
+            "data_quality": data_quality,
             "reason": reason_msg,
+            "why_rejected": [reason_msg],
             "source": source_label,
             "data_freshness": freshness_reason,
             "latest_price": latest_close,
@@ -1041,6 +1140,9 @@ def observe_pair(
             "smc": confluence_sig.get("components", {}).get("smc"),
             "fibonacci": confluence_sig.get("components", {}).get("fibonacci"),
             "liquidity": confluence_sig.get("components", {}).get("liquidity"),
+            "liquidity_heatmap": (confluence_sig.get("components", {}).get("liquidity") or {}).get("heatmap"),
+            "mtf": confluence_sig.get("mtf"),
+            "regime": confluence_sig.get("regime"),
             "ict": confluence_sig.get("components", {}).get("ict"),
             "divergence": confluence_sig.get("components", {}).get("divergence"),
         }
@@ -1108,6 +1210,8 @@ def observe_pair(
         live_spread_pips=spread_pips,
         offline_data=offline_data,
         live_price=latest_close,
+        strategy_weights=strategy_weights,
+        min_rr=min_rr_cfg,
     )
 
     # 6. Paper Simulation (If setup is confirmed and price is in a valid entry zone)
@@ -1271,6 +1375,7 @@ def observe_pair(
         confluence_signal=confluence_sig,
         candles=candles,
         is_offline_test=is_offline,
+        risk_limits=config,
     )
 
     is_confirmed = (auto_sig.get("action") in ("BUY", "SELL"))
@@ -1296,9 +1401,14 @@ def observe_pair(
             plan["take_profit_2"] = auto_sig.get("take_profit_2")
             plan["take_profit_3"] = auto_sig.get("take_profit_3")
 
+    regime_obj = confluence_sig.get("regime") or {}
     return {
         "symbol": canon,
         "status": "SIGNAL CONFIRMED" if is_confirmed else auto_sig.get("status_label", "MONITORING (WAITING)"),
+        "feed_status": "LIVE / RELIABLE",
+        "feed_reliable": bool(data_quality.get("is_reliable", True)),
+        "signal_engine_paused": bool(regime_obj.get("is_abnormal_volatility", False)),
+        "data_quality": data_quality,
         "source": source_label,
         "timestamp_et": now_et.strftime("%Y-%m-%d %H:%M:%S ET"),
         "latest_bar_utc": latest_candle.get("datetime_utc") or datetime.fromtimestamp(latest_candle.get("timestamp", time.time()), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
@@ -1320,6 +1430,21 @@ def observe_pair(
         "liquidity_heatmap": (confluence_sig.get("components", {}).get("liquidity") or {}).get("heatmap"),
         "ict": confluence_sig.get("components", {}).get("ict"),
         "divergence": confluence_sig.get("components", {}).get("divergence"),
+        "mtf": confluence_sig.get("mtf"),
+        "regime": regime_obj,
+        "volatility": {
+            "condition": regime_obj.get("volatility_condition", "NORMAL"),
+            "atr_pips": regime_obj.get("atr_pips", 0.0),
+            "atr_baseline_ratio": regime_obj.get("atr_baseline_ratio", 1.0),
+        },
+        "strategy_breakdown": confluence_sig.get("strategy_breakdown", []),
+        "weights": confluence_sig.get("weights"),
+        "correlation_adjustments": confluence_sig.get("correlation_adjustments", []),
+        "correlation_discount_total": confluence_sig.get("correlation_discount_total", 0.0),
+        "confirming_strategies": confluence_sig.get("confirming_strategies", []),
+        "conflicting_strategies": confluence_sig.get("conflicting_strategies", []),
+        "why_generated": auto_sig.get("why_generated") or confluence_sig.get("why_generated", []),
+        "why_rejected": auto_sig.get("why_rejected") or confluence_sig.get("why_rejected", []),
         "paper_simulation": paper_simulation,
         "auto_signal": auto_sig,
         "paper_mode": True,

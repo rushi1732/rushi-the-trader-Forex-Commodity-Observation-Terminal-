@@ -115,6 +115,7 @@ def calculate_fibonacci_levels(
         levels["0.382"] = round(swing_high - 0.382 * diff, 5)
         levels["0.500"] = round(swing_high - 0.500 * diff, 5)  # Equilibrium
         levels["0.618"] = round(swing_high - 0.618 * diff, 5)  # Golden Pocket
+        levels["0.705"] = round(swing_high - 0.705 * diff, 5)  # ICT OTE Sweet Spot
         levels["0.707"] = round(swing_high - 0.707 * diff, 5)  # ICT OTE Midpoint
         levels["0.786"] = round(swing_high - 0.786 * diff, 5)  # OTE Lower Bound
         levels["0.886"] = round(swing_high - 0.886 * diff, 5)
@@ -128,7 +129,8 @@ def calculate_fibonacci_levels(
         ote_zone = {
             "top": levels["0.618"],
             "bottom": levels["0.786"],
-            "sweet_spot": levels["0.707"],
+            "sweet_spot": levels["0.705"],
+            "sweet_spot_0_707": levels["0.707"],
         }
     else:
         # Bearish trend: Retracing upwards from swing_low
@@ -137,6 +139,7 @@ def calculate_fibonacci_levels(
         levels["0.382"] = round(swing_low + 0.382 * diff, 5)
         levels["0.500"] = round(swing_low + 0.500 * diff, 5)  # Equilibrium
         levels["0.618"] = round(swing_low + 0.618 * diff, 5)  # Golden Pocket
+        levels["0.705"] = round(swing_low + 0.705 * diff, 5)  # ICT OTE Sweet Spot
         levels["0.707"] = round(swing_low + 0.707 * diff, 5)  # ICT OTE Midpoint
         levels["0.786"] = round(swing_low + 0.786 * diff, 5)  # OTE Upper Bound
         levels["0.886"] = round(swing_low + 0.886 * diff, 5)
@@ -150,7 +153,8 @@ def calculate_fibonacci_levels(
         ote_zone = {
             "top": levels["0.786"],
             "bottom": levels["0.618"],
-            "sweet_spot": levels["0.707"],
+            "sweet_spot": levels["0.705"],
+            "sweet_spot_0_707": levels["0.707"],
         }
 
     equilibrium = levels["0.500"]

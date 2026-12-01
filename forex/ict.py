@@ -95,6 +95,7 @@ def get_ict_killzone_status(dt_et: datetime) -> Dict[str, Any]:
                 "description": sb["description"],
             })
 
+    is_london_ny_overlap = (8 * 60) <= total_minutes < (12 * 60)
     is_high_probability_time = len(active_kz) > 0 or len(active_sb) > 0
 
     return {
@@ -103,6 +104,7 @@ def get_ict_killzone_status(dt_et: datetime) -> Dict[str, Any]:
         "active_silver_bullets": active_sb,
         "is_killzone_active": len(active_kz) > 0,
         "is_silver_bullet_active": len(active_sb) > 0,
+        "is_london_ny_overlap": is_london_ny_overlap,
         "is_high_probability_window": is_high_probability_time,
         "primary_session": active_kz[0]["name"] if active_kz else "Off-Peak / Inter-session",
     }
@@ -190,14 +192,34 @@ def analyze_ict(
                 "description": f"Active {kz_status['active_silver_bullets'][0]['name']}: Price interacting with {nearest_fvg['type']}",
             }
 
+    # Session Volatility & Liquidity summary from candles
+    recent = candles[-20:] if len(candles) >= 5 else candles
+    session_high = max(c["high"] for c in recent) if recent else None
+    session_low = min(c["low"] for c in recent) if recent else None
+    avg_rng = (sum(max(c["high"] - c["low"], 0.0) for c in recent) / max(1, len(recent))) if recent else 0.0
+    last_rng = max(candles[-1]["high"] - candles[-1]["low"], 0.0) if candles else 0.0
+    vol_state = "HIGH" if (avg_rng > 0 and last_rng > avg_rng * 1.4) else ("LOW" if (avg_rng > 0 and last_rng < avg_rng * 0.6) else "NORMAL")
+
     return {
         "status": "OK",
         "killzones": kz_status,
         "judas_swing": judas,
         "silver_bullet_setup": sb_setup,
+        "session_liquidity": {
+            "asian_high": asian_range.get("asian_high") if asian_range else None,
+            "asian_low": asian_range.get("asian_low") if asian_range else None,
+            "session_high": session_high,
+            "session_low": session_low,
+        },
+        "session_volatility": {
+            "state": vol_state,
+            "avg_bar_range": round(avg_rng, 5),
+            "last_bar_range": round(last_rng, 5),
+        },
         "ote_confluence": {
             "in_ote": fib_res.get("in_ote_zone", False),
-            "sweet_spot_0_707": fib_res.get("ote_sweet_spot"),
+            "sweet_spot_0_705": fib_res.get("ote_sweet_spot"),
+            "sweet_spot_0_707": fib_res.get("ote_zone", {}).get("sweet_spot_0_707"),
             "zone": fib_res.get("zone"),
         },
     }

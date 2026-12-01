@@ -25,8 +25,9 @@ from .risk import validate_forex_trade
 from .sessions import is_market_open_for_symbol, get_active_sessions, utc_to_et
 from .observe import observe_pair, format_observation_report
 from .data import INDICATIVE_DISCLAIMER_GOLD, INDICATIVE_DISCLAIMER_FOREX, MAJOR_PAIRS, fetch_chart, fetch_twelve_data_quote, fetch_twelve_data_chart, load_twelve_data_config
-from .backtest import calculate_ema, run_backtest
+from .backtest import calculate_ema, run_backtest, compute_paper_performance_summary
 from .signals import evaluate_confluence_signal, scan_all_pairs_confluence
+from .confluence import DEFAULT_STRATEGY_WEIGHTS, normalize_strategy_weights
 from .smc import analyze_smc
 from .fibonacci import analyze_fibonacci
 from .liquidity import analyze_liquidity
@@ -49,8 +50,22 @@ RISK_CONFIG: Dict[str, Any] = {
     "daily_loss_limit_usd": 150.0,
     "max_risk_per_trade_usd": 50.0,
     "max_open_positions": 3,
+    "min_reward_risk": 2.0,
+    "max_signals_per_session": 5,
+    "confluence_weights": dict(DEFAULT_STRATEGY_WEIGHTS),
     "paper": True,
 }
+
+
+def _compute_today_paper_pnl() -> float:
+    """Sum realized and open paper P/L recorded today in UTC."""
+    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    total = 0.0
+    for item in PAPER_JOURNAL:
+        ts = str(item.get("closed_at") or item.get("timestamp") or "")
+        if ts.startswith(today_prefix):
+            total += float(item.get("pnl_usd", 0.0) or 0.0)
+    return round(total, 2)
 
 # Twelve Data direct retail spot forex, crypto & gold provider configuration
 TWELVE_DATA_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "twelvedata_config.json")
@@ -619,7 +634,7 @@ def simulate_skill_paper_run(skill_id: str, user_input: str = "") -> Dict[str, A
         }
 
 
-HTML_TEMPLATE = """<!DOCTYPE html>
+HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -2112,6 +2127,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             </div>
         </div>
 
+        <!-- Data Unavailable Safety Alert Banner (Auto-shown only when feed is stale or unavailable) -->
+        <div id="dataPausedBanner" style="display:none; margin-bottom:14px; padding:10px 14px; border-radius:6px; border:1px solid rgba(244,63,94,0.5); background:rgba(244,63,94,0.12); color:#fda4af; font-size:12px; font-weight:700; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+            <span style="display:flex; align-items:center; gap:8px;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                <span id="dataPausedText">DATA UNAVAILABLE - SIGNAL ENGINE PAUSED</span>
+            </span>
+            <span id="dataPausedReason" style="font-weight:500; font-size:11px; color:#fecdd3;">Checking live feed reliability...</span>
+        </div>
+
         <!-- Main Grid -->
         <div class="grid-dashboard">
             <!-- Card 1: Live Feed & Quote -->
@@ -2145,6 +2169,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div class="meta-item">
                             <span class="meta-k">Spread</span>
                             <span id="spreadDisplay" class="meta-v">-- pips</span>
+                        </div>
+                        <div class="meta-item">
+                            <span class="meta-k">Volatility Condition</span>
+                            <span id="volatilityDisplay" class="meta-v">NORMAL</span>
                         </div>
                         <div class="meta-item">
                             <span class="meta-k">Data Source</span>
@@ -2191,6 +2219,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div class="meta-item">
                             <span class="meta-k">Technical Bias</span>
                             <span id="biasDisplay" class="meta-v">NEUTRAL</span>
+                        </div>
+                        <div class="meta-item">
+                            <span class="meta-k">Market Regime</span>
+                            <span id="regimeDisplay" class="meta-v" style="color:var(--accent-blue);">--</span>
                         </div>
                         <div class="meta-item">
                             <span class="meta-k">Candle-Close Rule</span>
@@ -2268,6 +2300,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div class="meta-item">
                             <span class="meta-k">Signal Time</span>
                             <span id="autoSignalTime" class="meta-v">--</span>
+                        </div>
+                        <div class="meta-item">
+                            <span class="meta-k">HTF Hierarchy (D1/H4)</span>
+                            <span id="autoSignalMTF" class="meta-v" style="font-size:11px;">--</span>
+                        </div>
+                        <div class="meta-item">
+                            <span class="meta-k">Market Regime</span>
+                            <span id="autoSignalRegime" class="meta-v" style="font-size:11px;">--</span>
+                        </div>
+                        <div class="meta-item">
+                            <span class="meta-k">Invalidation / Exp</span>
+                            <span id="autoSignalInvalidation" class="meta-v" style="font-size:11px;">--</span>
                         </div>
                     </div>
 
@@ -2349,6 +2393,27 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         </div>
                     </div>
 
+                    <!-- Multi-Timeframe Hierarchy & Regime Summary Strip -->
+                    <div id="mtfHierarchyStrip" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(185px, 1fr)); gap:10px; margin-bottom:14px;">
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid var(--border-subtle); border-radius:6px; padding:8px 12px;">
+                            <div style="font-size:10px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Higher Timeframe (D1 / H4)</div>
+                            <div id="mtfHtfVal" style="font-size:13px; font-weight:700; margin-top:2px; color:var(--text-primary);">--</div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid var(--border-subtle); border-radius:6px; padding:8px 12px;">
+                            <div style="font-size:10px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Intermediate TF (H1 / M30)</div>
+                            <div id="mtfItfVal" style="font-size:13px; font-weight:700; margin-top:2px; color:var(--text-primary);">--</div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid var(--border-subtle); border-radius:6px; padding:8px 12px;">
+                            <div style="font-size:10px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Entry Confirmation (M15 / M5)</div>
+                            <div id="mtfEtfVal" style="font-size:13px; font-weight:700; margin-top:2px; color:var(--text-primary);">--</div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid var(--border-subtle); border-radius:6px; padding:8px 12px;">
+                            <div style="font-size:10px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Alignment & Regime</div>
+                            <div id="mtfAlignVal" style="font-size:13px; font-weight:700; margin-top:2px; color:var(--accent-blue);">--</div>
+                        </div>
+                    </div>
+                    <div id="mtfConflictBanner" style="display:none; margin-bottom:12px; padding:8px 12px; border-radius:6px; border:1px solid rgba(245,158,11,0.4); background:rgba(245,158,11,0.1); color:#fcd34d; font-size:11px; font-weight:600;"></div>
+
                     <!-- Primary Why BUY / SELL Decision Banner -->
                     <div id="matrixDecisionBox" class="decision-box wait-active">
                         <div id="matrixActionLabel" class="decision-action-title" style="color:var(--accent-amber);">
@@ -2360,6 +2425,26 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         </div>
                         <div class="confluence-meter-wrap">
                             <div id="matrixConfluenceFill" class="confluence-meter-fill" style="width: 25%;"></div>
+                        </div>
+                    </div>
+
+                    <!-- Explainability Panels: Why Generated vs Why Rejected + Confirming/Conflicting Audit -->
+                    <div id="whyExplainGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:12px; margin-bottom:16px;">
+                        <div style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.28); border-radius:6px; padding:12px;">
+                            <div style="font-size:11px; font-weight:700; letter-spacing:0.04em; color:#34d399; margin-bottom:6px; text-transform:uppercase;">
+                                WHY THIS SIGNAL WAS GENERATED (Confirmations)
+                            </div>
+                            <div id="whyGeneratedBody" style="font-size:11px; color:var(--text-secondary); line-height:1.5;">
+                                Waiting for multi-strategy confluence confirmation inside valid entry zone...
+                            </div>
+                        </div>
+                        <div style="background:rgba(245,158,11,0.06); border:1px solid rgba(245,158,11,0.28); border-radius:6px; padding:12px;">
+                            <div style="font-size:11px; font-weight:700; letter-spacing:0.04em; color:#fbbf24; margin-bottom:6px; text-transform:uppercase;">
+                                WHY THIS SIGNAL WAS REJECTED / CONFLICTS
+                            </div>
+                            <div id="whyRejectedBody" style="font-size:11px; color:var(--text-secondary); line-height:1.5;">
+                                Scanning market regime, HTF trend, spread, and entry-zone guards...
+                            </div>
                         </div>
                     </div>
 
@@ -2677,7 +2762,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
                             Historical Strategy Backtest (Range Breakout & 2R Exit)
                         </span>
-                        <div style="display:flex; align-items:center; gap:10px;">
+                        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                            <select id="btMode" class="form-control" style="font-size:11px; padding:4px 8px; width:auto;">
+                                <option value="institutional">8-Strategy Institutional Confluence</option>
+                                <option value="range_breakout">Range Breakout & 2R Plan</option>
+                            </select>
                             <select id="btRange" class="form-control" style="font-size:11px; padding:4px 8px; width:auto;">
                                 <option value="5d">Recent 5 Days (Intraday)</option>
                                 <option value="1mo">Past 1 Month</option>
@@ -2713,6 +2802,28 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         <div class="stat-card">
                             <div class="stat-card-title">Avg Win / Loss</div>
                             <div id="btAvgWinLoss" class="stat-card-value" style="font-size:14px; margin-top:2px;">$-- / $--</div>
+                        </div>
+                    </div>
+
+                    <!-- Backtest Extended Analytics: Expectancy, Walk-Forward OOS & Live Paper Performance -->
+                    <div id="btExtendedAnalytics" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:10px; margin-bottom:12px;">
+                        <div style="background:rgba(15,23,42,0.55); border:1px solid var(--border-subtle); border-radius:6px; padding:10px 12px;">
+                            <div style="font-size:10px; font-weight:700; color:var(--accent-blue); text-transform:uppercase; margin-bottom:4px;">Walk-Forward Out-of-Sample (IS vs OOS)</div>
+                            <div id="btWalkForwardSummary" style="font-size:11px; color:var(--text-secondary); line-height:1.5;">
+                                Run backtest to evaluate chronological 70% In-Sample vs 30% Out-of-Sample robustness.
+                            </div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.55); border:1px solid var(--border-subtle); border-radius:6px; padding:10px 12px;">
+                            <div style="font-size:10px; font-weight:700; color:var(--accent-gold); text-transform:uppercase; margin-bottom:4px;">Expectancy, BUY vs SELL & Sessions</div>
+                            <div id="btSessionBuySellSummary" style="font-size:11px; color:var(--text-secondary); line-height:1.5;">
+                                Expectancy (R), Avg R:R, BUY vs SELL, and session performance appear here after replay.
+                            </div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.55); border:1px solid var(--border-subtle); border-radius:6px; padding:10px 12px;">
+                            <div style="font-size:10px; font-weight:700; color:var(--accent-green); text-transform:uppercase; margin-bottom:4px;">Recorded Paper Observation Performance</div>
+                            <div id="livePaperPerfSummary" style="font-size:11px; color:var(--text-secondary); line-height:1.5;">
+                                No recorded paper trades yet (0 simulated outcomes).
+                            </div>
                         </div>
                     </div>
 
@@ -2862,9 +2973,19 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 <label>Max Risk Per Paper Trade ($ USD)</label>
                 <input id="cfgTradeRisk" type="number" step="5" class="form-control" value="50.0">
             </div>
-            <div class="form-group" style="margin-bottom:18px;">
+            <div class="form-group" style="margin-bottom:12px;">
                 <label>Max Concurrent Open Positions</label>
                 <input id="cfgMaxPos" type="number" step="1" min="1" max="10" class="form-control" value="3">
+            </div>
+            <div class="form-row" style="margin-bottom:18px;">
+                <div class="form-group">
+                    <label>Min R:R Filter (TP1)</label>
+                    <input id="cfgMinRR" type="number" step="0.5" min="1.0" max="5.0" class="form-control" value="2.0">
+                </div>
+                <div class="form-group">
+                    <label>Max Signals / Session</label>
+                    <input id="cfgMaxSessSignals" type="number" step="1" min="1" max="25" class="form-control" value="5">
+                </div>
             </div>
             <div style="display:flex; justify-content:flex-end; gap:10px;">
                 <button class="btn" onclick="closeRiskModal()">Cancel</button>
@@ -3452,12 +3573,58 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     srcDisplay.textContent = data.source || 'Twelve Data Real-Time (Retail Spot Feed)';
                 }
             }
+            const tickAgeSec = activeTick ? Math.max(0, Math.round((Date.now() - (activeTick.received_at || Date.now())) / 1000)) : null;
             if (isLiveStreaming) {
-                document.getElementById('freshnessDisplay').innerHTML = '<span style="color:var(--accent-green); font-weight:700;">● LIVE (0s ago)</span>';
+                document.getElementById('freshnessDisplay').innerHTML = `<span style="color:var(--accent-green); font-weight:700;">● LIVE (${tickAgeSec}s ago)</span>`;
             } else {
                 document.getElementById('freshnessDisplay').textContent = data.data_freshness || 'N/A';
             }
             document.getElementById('timeDisplay').textContent = data.timestamp_et || 'N/A';
+
+            // Volatility Condition & Market Regime Telemetry
+            const volObj = data.volatility || {};
+            const regObj = data.regime || {};
+            const volCond = volObj.condition || volObj.volatility_condition || regObj.volatility_condition || 'NORMAL';
+            const atrRatio = volObj.atr_baseline_ratio ?? volObj.atr_ratio ?? regObj.atr_baseline_ratio;
+            const elVol = document.getElementById('volatilityDisplay');
+            if (elVol) {
+                elVol.textContent = volCond + (atrRatio ? ` (${Number(atrRatio).toFixed(2)}x ATR)` : '');
+                elVol.style.color = (volCond === 'EXTREME' || volCond === 'EXTREME_ABNORMAL')
+                    ? 'var(--accent-rose)'
+                    : (volCond === 'HIGH' ? 'var(--accent-amber)' : (volCond === 'LOW' ? 'var(--text-secondary)' : 'var(--accent-green)'));
+            }
+            const elRegime = document.getElementById('regimeDisplay');
+            if (elRegime) {
+                const regName = regObj.regime || 'Calculating...';
+                const gateVal = regObj.recommended_min_confluence ?? regObj.confluence_threshold_pct;
+                const reqThresh = gateVal ? ` [Gate ${gateVal}%]` : '';
+                elRegime.textContent = regName + reqThresh;
+                elRegime.style.color = (regObj.is_abnormal_volatility || regObj.pause_signals)
+                    ? 'var(--accent-rose)'
+                    : (regName.includes('Bullish') ? 'var(--accent-green)' : (regName.includes('Bearish') ? 'var(--accent-rose)' : 'var(--accent-blue)'));
+            }
+
+            // Data Unavailable / Safety Pause Banner
+            const pausedBanner = document.getElementById('dataPausedBanner');
+            const pausedTextEl = document.getElementById('dataPausedText');
+            const pausedReasonEl = document.getElementById('dataPausedReason');
+            const isEnginePaused = Boolean(data.signal_engine_paused || regObj.is_abnormal_volatility);
+            const reasonLower = (data.reason || '').toLowerCase();
+            if (pausedBanner) {
+                if (isEnginePaused && !reasonLower.includes('closed')) {
+                    pausedBanner.style.display = 'flex';
+                    if (pausedTextEl) {
+                        pausedTextEl.textContent = ((volCond === 'EXTREME' || volCond === 'EXTREME_ABNORMAL') && isLiveStreaming)
+                            ? 'VOLATILITY GUARD - SIGNAL ENGINE PAUSED'
+                            : 'DATA UNAVAILABLE - SIGNAL ENGINE PAUSED';
+                    }
+                    if (pausedReasonEl) {
+                        pausedReasonEl.textContent = data.reason || regObj.policy || regObj.reason || 'Feed reliability or volatility threshold violated.';
+                    }
+                } else {
+                    pausedBanner.style.display = 'none';
+                }
+            }
 
             // Status Box
             const statusBox = document.getElementById('statusBox');
@@ -3472,13 +3639,26 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             if (isLiveStreaming) {
                 statusBox.className = 'status-box active';
                 statusHeading.innerHTML = '<span class="pulse-dot green"></span> LIVE / ACTIVE (Twelve Data Spot Feed)';
-                statusDesc.textContent = 'Twelve Data Real-Time spot broker feed active. Direct retail spot prices with zero crypto basis.';
+                statusDesc.textContent = isEnginePaused
+                    ? (data.reason || 'Live tick active, signal engine paused on safety guard.')
+                    : 'Twelve Data Real-Time spot broker feed active. Direct retail spot prices with zero crypto basis.';
                 marketBadge.className = 'badge badge-green';
                 marketBadge.textContent = 'LIVE / ACTIVE (Twelve Data)';
-                if (signalBadge.textContent === 'MARKET CLOSED' || signalBadge.textContent === 'STALE') {
+                if (isEnginePaused) {
+                    signalBadge.className = 'badge badge-rose';
+                    signalBadge.textContent = 'ENGINE PAUSED';
+                } else if (signalBadge.textContent === 'MARKET CLOSED' || signalBadge.textContent === 'STALE') {
                     signalBadge.className = 'badge badge-blue';
                     signalBadge.textContent = 'MONITORING';
                 }
+            } else if (isEnginePaused && !reasonLower.includes('closed')) {
+                statusBox.className = 'status-box stale';
+                statusHeading.innerHTML = '<span class="pulse-dot red"></span> DATA UNAVAILABLE - SIGNAL ENGINE PAUSED';
+                statusDesc.textContent = data.reason || 'Market data feed unavailable or stale. New signals paused.';
+                marketBadge.className = 'badge badge-rose';
+                marketBadge.textContent = data.feed_status || 'UNAVAILABLE';
+                signalBadge.className = 'badge badge-rose';
+                signalBadge.textContent = 'PAUSED';
             } else if (status === 'NO SIGNAL' && data.reason && data.reason.includes('closed')) {
                 statusBox.className = 'status-box closed';
                 statusHeading.innerHTML = '<span class="pulse-dot red"></span> MARKET CLOSED';
@@ -3538,6 +3718,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const elConf = document.getElementById('autoSignalConfluence');
             const elRR = document.getElementById('autoSignalRR');
             const elTime = document.getElementById('autoSignalTime');
+            const elAutoMtf = document.getElementById('autoSignalMTF');
+            const elAutoRegime = document.getElementById('autoSignalRegime');
+            const elAutoInv = document.getElementById('autoSignalInvalidation');
 
             let action = autoSig.action || 'NO SIGNAL';
 
@@ -3672,31 +3855,50 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 if (elTime) {
                     elTime.textContent = autoSig.timestamp_et || autoSig.timestamp_utc || data.timestamp_et || new Date().toLocaleTimeString();
                 }
+                const mtfInfo = data.mtf || autoSig.mtf || {};
+                const regInfo = data.regime || autoSig.regime || {};
+                const htfBiasVal = mtfInfo.htf_bias || mtfInfo.higher_tf_bias;
+                const alignVal = mtfInfo.alignment_score ?? mtfInfo.alignment_score_pct ?? 50;
+                if (elAutoMtf) {
+                    elAutoMtf.textContent = htfBiasVal ? `${htfBiasVal} (${alignVal}% Align)` : 'Aligned';
+                }
+                if (elAutoRegime) {
+                    elAutoRegime.textContent = regInfo.regime || 'Normal Flow';
+                }
+                if (elAutoInv) {
+                    const invRaw = autoSig.invalidation_level ?? confSig.invalidation_level;
+                    const invVal = (invRaw !== null && invRaw !== undefined)
+                        ? Number(invRaw).toFixed(decimals)
+                        : (elStop ? elStop.textContent : '--');
+                    const expMin = autoSig.signal_expiration_minutes ?? confSig.signal_expiration_minutes;
+                    const expTxt = expMin ? ` | Exp ${expMin}m` : (autoSig.expires_in_bars ? ` | Exp ${autoSig.expires_in_bars} bars` : '');
+                    elAutoInv.textContent = `${invVal}${expTxt}`;
+                }
             } else {
-                // WAITING FOR ENTRY ZONE vs NO SIGNAL (Req 8)
+                // PAUSED / WAITING FOR ENTRY ZONE / NO SIGNAL
                 const statusLbl = autoSig.status_label || '';
-                const isWaiting = statusLbl.includes('WAITING') || (autoSig.reason && autoSig.reason.toLowerCase().includes('waiting')) || (autoSig.reason && autoSig.reason.includes('Entry Zone'));
-                const displayStatus = isWaiting ? 'WAITING FOR ENTRY ZONE' : 'NO SIGNAL';
+                const isWaiting = !isEnginePaused && (statusLbl.includes('WAITING') || (autoSig.reason && autoSig.reason.toLowerCase().includes('waiting')) || (autoSig.reason && autoSig.reason.includes('Entry Zone')));
+                const displayStatus = isEnginePaused ? 'DATA UNAVAILABLE - ENGINE PAUSED' : (isWaiting ? 'WAITING FOR ENTRY ZONE' : 'NO SIGNAL');
 
                 if (autoBadge) {
-                    autoBadge.textContent = displayStatus;
-                    autoBadge.className = 'badge badge-amber';
+                    autoBadge.textContent = isEnginePaused ? 'ENGINE PAUSED' : displayStatus;
+                    autoBadge.className = isEnginePaused ? 'badge badge-rose' : 'badge badge-amber';
                 }
                 if (autoAction) {
                     autoAction.textContent = displayStatus;
                 }
                 if (autoReason) {
-                    autoReason.textContent = autoSig.reason || (isWaiting ? 'Waiting for market price to reach valid entry zone...' : 'No valid institutional setup detected.');
+                    autoReason.textContent = autoSig.reason || data.reason || (isWaiting ? 'Waiting for market price to reach valid entry zone...' : 'No valid institutional setup detected.');
                 }
                 if (autoHero) {
                     autoHero.className = 'signal-hero no-signal';
                 }
                 if (btnLogSignal) {
                     btnLogSignal.disabled = true;
-                    btnLogSignal.textContent = isWaiting ? 'Waiting for Entry Zone (No Signal)' : 'No Signal (Consolidation)';
-                    btnLogSignal.style.background = 'rgba(245, 158, 11, 0.15)';
-                    btnLogSignal.style.border = '1px dashed #f59e0b';
-                    btnLogSignal.style.color = '#fbbf24';
+                    btnLogSignal.textContent = isEnginePaused ? 'Engine Paused (No Signal)' : (isWaiting ? 'Waiting for Entry Zone (No Signal)' : 'No Signal (Consolidation)');
+                    btnLogSignal.style.background = isEnginePaused ? 'rgba(244, 63, 94, 0.15)' : 'rgba(245, 158, 11, 0.15)';
+                    btnLogSignal.style.border = isEnginePaused ? '1px dashed #f43f5e' : '1px dashed #f59e0b';
+                    btnLogSignal.style.color = isEnginePaused ? '#fda4af' : '#fbbf24';
                     btnLogSignal.style.cursor = 'default';
                 }
 
@@ -3710,6 +3912,22 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 if (elConf) elConf.textContent = '--';
                 if (elRR) elRR.textContent = '--';
                 if (elTime) elTime.textContent = '--';
+                const mtfInfo = data.mtf || {};
+                const regInfo = data.regime || {};
+                const htfBiasVal = mtfInfo.htf_bias || mtfInfo.higher_tf_bias;
+                const alignVal = mtfInfo.alignment_score ?? mtfInfo.alignment_score_pct ?? 50;
+                if (elAutoMtf) {
+                    elAutoMtf.textContent = htfBiasVal ? `${htfBiasVal} (${alignVal}% Align)` : '--';
+                }
+                if (elAutoRegime) {
+                    elAutoRegime.textContent = regInfo.regime || '--';
+                }
+                if (elAutoInv) elAutoInv.textContent = '--';
+            }
+
+            // Live Genuine Paper Performance Tracker (zero fabricated stats)
+            if (typeof renderPaperPerfSummary === 'function' && data.paper_performance) {
+                renderPaperPerfSummary(data.paper_performance);
             }
 
             // Auto-fill simulator defaults if empty
@@ -3841,6 +4059,96 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 }
             }
 
+            // Update Multi-Timeframe Hierarchy Strip & Regime Banner
+            const mtfData = data.mtf || (autoSig && autoSig.mtf) || {};
+            const regData = data.regime || (autoSig && autoSig.regime) || {};
+            const elHtf = document.getElementById('mtfHtfVal');
+            const elItf = document.getElementById('mtfItfVal');
+            const elEtf = document.getElementById('mtfEtfVal');
+            const elAlign = document.getElementById('mtfAlignVal');
+            const elConflictBanner = document.getElementById('mtfConflictBanner');
+            const colorForBias = (b) => b === 'BULLISH' ? 'var(--accent-green)' : (b === 'BEARISH' ? 'var(--accent-rose)' : 'var(--text-secondary)');
+
+            if (elHtf) {
+                const b = mtfData.htf_bias || mtfData.higher_tf_bias || 'NEUTRAL';
+                const d1 = mtfData.timeframes && mtfData.timeframes.D1 ? mtfData.timeframes.D1.bias : '--';
+                const h4 = mtfData.timeframes && mtfData.timeframes.H4 ? mtfData.timeframes.H4.bias : '--';
+                elHtf.textContent = `${b} (D1:${d1} / H4:${h4})`;
+                elHtf.style.color = colorForBias(b);
+            }
+            if (elItf) {
+                const b = mtfData.itf_bias || mtfData.intermediate_tf_bias || 'NEUTRAL';
+                const h1 = mtfData.timeframes && mtfData.timeframes.H1 ? mtfData.timeframes.H1.bias : '--';
+                const m30 = mtfData.timeframes && mtfData.timeframes.M30 ? mtfData.timeframes.M30.bias : '--';
+                elItf.textContent = `${b} (H1:${h1} / M30:${m30})`;
+                elItf.style.color = colorForBias(b);
+            }
+            if (elEtf) {
+                const b = mtfData.etf_bias || mtfData.entry_tf_confirmation || 'NEUTRAL';
+                const m15 = mtfData.timeframes && mtfData.timeframes.M15 ? mtfData.timeframes.M15.bias : '--';
+                const m5 = mtfData.timeframes && mtfData.timeframes.M5 ? mtfData.timeframes.M5.bias : '--';
+                elEtf.textContent = `${b} (M15:${m15} / M5:${m5})`;
+                elEtf.style.color = colorForBias(b);
+            }
+            if (elAlign) {
+                const alignScore = mtfData.alignment_score ?? mtfData.alignment_score_pct ?? 50;
+                const regLabel = regData.regime || 'Calculating...';
+                elAlign.textContent = `${alignScore}% Align | ${regLabel}`;
+                elAlign.style.color = (regData.is_abnormal_volatility || regData.pause_signals) ? 'var(--accent-rose)' : (alignScore >= 75 ? 'var(--accent-green)' : (alignScore >= 55 ? 'var(--accent-blue)' : 'var(--accent-amber)'));
+            }
+            if (elConflictBanner) {
+                const conflictText = (Array.isArray(mtfData.conflicts) && mtfData.conflicts.length)
+                    ? mtfData.conflicts.join(' | ')
+                    : mtfData.conflict_warning;
+                if (conflictText) {
+                    elConflictBanner.style.display = 'block';
+                    elConflictBanner.textContent = `MTF Conflict Warning: ${conflictText}`;
+                } else {
+                    elConflictBanner.style.display = 'none';
+                }
+            }
+
+            // Update Explainability Panels: Why Generated vs Why Rejected
+            const elWhyGen = document.getElementById('whyGeneratedBody');
+            const elWhyRej = document.getElementById('whyRejectedBody');
+            const whyGenList = Array.isArray(data.why_generated) && data.why_generated.length
+                ? data.why_generated
+                : (Array.isArray(autoSig.why_generated) ? autoSig.why_generated : []);
+            const whyRejList = Array.isArray(data.why_rejected) && data.why_rejected.length
+                ? data.why_rejected
+                : (Array.isArray(autoSig.why_rejected) ? autoSig.why_rejected : []);
+            const confirmingList = Array.isArray(data.confirming_strategies) ? data.confirming_strategies : [];
+            const conflictingList = Array.isArray(data.conflicting_strategies) ? data.conflicting_strategies : [];
+
+            if (elWhyGen) {
+                if (whyGenList.length || confirmingList.length) {
+                    const confHtml = confirmingList.length
+                        ? `<div style="margin-top:6px; font-size:10px; color:#6ee7b7;"><strong>Confirming Strategies (${confirmingList.length}):</strong> ` +
+                          confirmingList.map(c => `${c.name || c.label || c.id} (${c.effective_contribution ?? c.score_pct ?? 0}%)`).join(' | ') + `</div>`
+                        : '';
+                    elWhyGen.innerHTML = (whyGenList.length
+                        ? '<ul style="margin:0 0 0 16px; padding:0;">' + whyGenList.slice(0, 6).map(x => `<li>${x}</li>`).join('') + '</ul>'
+                        : 'No active BUY/SELL setup yet; waiting for aligned entry zone.') + confHtml;
+                } else {
+                    elWhyGen.textContent = (action === 'BUY' || action === 'SELL')
+                        ? 'Multi-strategy confluence confirmed inside institutional zone.'
+                        : 'Waiting for aligned multi-strategy confluence inside valid entry zone.';
+                }
+            }
+            if (elWhyRej) {
+                if (whyRejList.length || conflictingList.length) {
+                    const conflictHtml = conflictingList.length
+                        ? `<div style="margin-top:6px; font-size:10px; color:#fcd34d;"><strong>Conflicting Signals (${conflictingList.length}):</strong> ` +
+                          conflictingList.map(c => `${c.name || c.label || c.id} [${c.direction || c.bias || 'CONFLICT'}]`).join(' | ') + `</div>`
+                        : '';
+                    elWhyRej.innerHTML = (whyRejList.length
+                        ? '<ul style="margin:0 0 0 16px; padding:0;">' + whyRejList.slice(0, 6).map(x => `<li>${x}</li>`).join('') + '</ul>'
+                        : 'No active rejection filters blocking current bias.') + conflictHtml;
+                } else {
+                    elWhyRej.textContent = 'No active structural rejections or HTF blocks detected.';
+                }
+            }
+
             // Render 8-Strategy Institutional Signal Deep Dive
             const stratPanel = document.getElementById('matrixStrategiesPanel');
             const stratBadge = document.getElementById('matrixStrategiesSignalBadge');
@@ -3952,18 +4260,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                 ? `सक्रिय किलझोन (<strong>${kzName}</strong>) मध्ये ऑपरेटर्सनी वरच्या दिशेने फेक मुव्ह (Judas Swing) करून बायर्सना ट्रॅप केले आणि आता न्यू यॉर्क/लंडन सेशनच्या मुख्य दिशेने डाऊनवर्ड मुव्ह वेगाने सुरू झाली आहे.`
                                 : `सध्या संस्थात्मक मोमेंटम विंडो स्कॅन केली जात आहे. लंडन (02:00-05:00 ET) किंवा न्यू यॉर्क (07:00-10:00 ET / 10:00-11:00 AM Silver Bullet) मध्ये व्हॉल्यूम वाढल्यावर ट्रेड ट्रिगर होईल.`)
                     },
-                    // Strategy 4: Fibonacci OTE (0.618 - 0.707)
+                    // Strategy 4: Fibonacci OTE (0.618 - 0.705 - 0.786)
                     {
                         num: '४',
-                        title: 'Fibonacci Retracement & ICT OTE',
+                        title: 'Fibonacci Retracement & ICT OTE (0.618-0.786)',
                         statusClass: action === 'BUY' ? 'status-buy' : (action === 'SELL' ? 'status-sell' : 'status-wait'),
-                        badgeHtml: action === 'BUY' ? '<span class="badge badge-green">DISCOUNT OTE (70.7%)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">PREMIUM OTE (70.7%)</span>' : `<span class="badge badge-amber">${fib.zone || 'EQUILIBRIUM'}</span>`),
-                        metric: `Zone: ${(fib.zone) || 'EQUILIBRIUM'} | Eq 50%: ${fibEq} | OTE: ${fibOte}`,
+                        badgeHtml: action === 'BUY' ? '<span class="badge badge-green">DISCOUNT OTE (70.5%)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">PREMIUM OTE (70.5%)</span>' : `<span class="badge badge-amber">${fib.zone || 'EQUILIBRIUM'}</span>`),
+                        metric: `Zone: ${(fib.zone) || 'EQUILIBRIUM'} | Eq 50%: ${fibEq} | OTE 0.705: ${fibOte}`,
                         expl: action === 'BUY'
-                            ? `किंमत 50% इक्विलिब्रियमच्या खाली <strong>डिस्काउंट झोन</strong> मध्ये स्वस्त भावात आली आहे. ICT Optimal Trade Entry (<strong>61.8% - 70.7% OTE</strong>) लेव्हलवर अचूक रिट्रेसमेंट झाल्याने रिस्क अतिशय कमी आणि रिवॉर्ड सर्वाधिक आहे.`
+                            ? `किंमत 50% इक्विलिब्रियमच्या खाली <strong>डिस्काउंट झोन</strong> मध्ये स्वस्त भावात आली आहे. ICT Optimal Trade Entry (<strong>0.618 - 0.705 - 0.786 OTE</strong>) लेव्हलवर स्ट्रक्चर-कन्फर्म रिट्रेसमेंट झाल्याने रिस्क अतिशय कमी आणि रिवॉर्ड सर्वाधिक आहे.`
                             : (action === 'SELL'
-                                ? `किंमत 50% इक्विलिब्रियमच्या वर <strong>प्रीमियम झोन</strong> मध्ये महाग भावात पोहोचली आहे. 61.8% - 70.7% फिबोनॅची ओटे झोनमधून संस्थांनी विक्री सुरू केल्यामुळे हा सेलसाठी सर्वोत्तम झोन आहे.`
-                                : `किंमत 50% इक्विलिब्रियम जवळ ट्रेड करत आहे. बायसाठी डिस्काउंट (<50%) किंवा सेलसाठी प्रीमियम (>50%) झोनमध्ये किंमत जाण्याची वाट पाहत आहोत.`)
+                                ? `किंमत 50% इक्विलिब्रियमच्या वर <strong>प्रीमियम झोन</strong> मध्ये महाग भावात पोहोचली आहे. 0.618 - 0.705 - 0.786 फिबोनॅची ओटे झोनमधून संस्थांनी विक्री सुरू केल्यामुळे हा सेलसाठी सर्वोत्तम झोन आहे.`
+                                : `किंमत 50% इक्विलिब्रियम जवळ ट्रेड करत आहे. बायसाठी डिस्काउंट (<50%) किंवा सेलसाठी प्रीमियम (>50%) ओटे (0.618-0.786) झोनमध्ये किंमत येण्याची वाट पाहत आहोत.`)
                     },
                     // Strategy 5: Liquidity Sweeps & Stop-Loss Hunt
                     {
@@ -3991,18 +4299,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                                 ? `कॅपिटल प्रोटेक्शन: स्टॉपलॉस मॅनिप्युलेशन हायच्या पलीकडे सुरक्षित ठेवला आहे. $50 कमाल रिस्क मर्यादेसह TP1 (1:2 R:R) आणि TP2 (1:3.5+ R:R) संस्थात्मक टार्गेट्स ठरवले आहेत.`
                                 : `किमान 1:2 आणि 1:3.5+ रिस्क-रिवॉर्ड मिळणारा सेटअप तयार झाल्यावरच ऑटोमॅटिक ट्रेड जनरेट होईल. तोपर्यंत कॅपिटल 100% सुरक्षित आहे.`)
                     },
-                    // Strategy 7: RSI Hidden Divergence
+                    // Strategy 7: RSI Divergence (Supporting Confirmation Only)
                     {
                         num: '७',
-                        title: 'RSI Hidden Divergence (Trend Continuation)',
+                        title: 'RSI Divergence (Supporting Confirmation)',
                         statusClass: action === 'BUY' ? 'status-buy' : (action === 'SELL' ? 'status-sell' : 'status-wait'),
-                        badgeHtml: action === 'BUY' ? '<span class="badge badge-green">HIDDEN BULLISH (CONT)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">HIDDEN BEARISH (CONT)</span>' : '<span class="badge badge-purple">MONITORING</span>'),
-                        metric: action === 'BUY' ? `Price HL vs RSI LL | Current RSI: ${curRsi}` : (action === 'SELL' ? `Price LH vs RSI HH | Current RSI: ${curRsi}` : `Current RSI: ${curRsi} | Swing Divergence Scan`),
+                        badgeHtml: action === 'BUY' ? '<span class="badge badge-green">BULLISH SUPPORT (NON-REPAINTING)</span>' : (action === 'SELL' ? '<span class="badge badge-rose">BEARISH SUPPORT (NON-REPAINTING)</span>' : '<span class="badge badge-purple">SUPPORTING SCAN</span>'),
+                        metric: `Current RSI: ${curRsi} | Role: Supporting Confirmation Only (2+ Bar Pivot Lock)`,
                         expl: action === 'BUY'
-                            ? `चार्टवर किंमतीने हायर लो (HL) टिकवून ठेवला आहे, पण RSI ने लोअर लो (LL) बनवला आहे. हा <strong>Hidden Bullish Divergence</strong> असून अंतर्गत मोमेंटम अतिशय मजबूत आहे आणि अपट्रेंड वेगाने पुढे चालू राहणार असल्याचे सिद्ध होते.`
+                            ? `कन्फर्म झालेल्या नॉन-रिपेंटिंग स्विंग पिव्हॉट्सवर RSI बुलिश डायव्हर्जन्स आढळला आहे. हा स्वतंत्र ट्रिगर नसून मुख्य SMC आणि लिक्विडिटी सेटअपला अतिरिक्त बळ (Supporting Confirmation) देतो.`
                             : (action === 'SELL'
-                                ? `चार्टवर किंमतीने लोअर हाय (LH) बनवला पण RSI वर गेला. हा <strong>Hidden Bearish Divergence</strong> सेलिंग प्रेशर टिकून असल्याचे आणि डाऊनट्रेंड चालू राहण्याचे स्पष्ट संकेत देतो.`
-                                : `RSI आणि प्राईस स्विंग्समधील छुपा डायव्हर्जन्स शोधण्याचे काम सुरू आहे. मोमेंटम आणि प्राईसमध्ये विसंगती येताच अलर्ट मिळेल.`)
+                                ? `कन्फर्म झालेल्या नॉन-रिपेंटिंग स्विंग पिव्हॉट्सवर RSI बेअरिश डायव्हर्जन्स दिसत आहे. हा मुख्य सप्लाय व स्ट्रक्चर सिग्नलला पूरक कन्फर्मेशन म्हणून काम करतो.`
+                                : `RSI आणि कन्फर्म स्विंग्समधील डायव्हर्जन्स फक्त पूरक कन्फर्मेशन (Supporting Confirmation) म्हणून तपासले जाते; एकट्या RSI वर कोणताही ट्रेड घेतला जात नाही.`)
                     },
                     // Strategy 8: Liquidity Heatmap (Stop Clusters & Magnet Zones)
                     {
@@ -4010,11 +4318,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         title: 'Liquidity Heatmap (Stop Clusters & Magnets)',
                         statusClass: magnetBias === 'BULLISH_MAGNET' ? 'status-buy' : (magnetBias === 'BEARISH_MAGNET' ? 'status-sell' : 'status-wait'),
                         badgeHtml: magnetBias === 'BULLISH_MAGNET'
-                            ? `<span class="badge badge-green">BULLISH MAGNET (${bslHeatScore}% HEAT)</span>`
+                            ? `<span class="badge badge-green">BULLISH MAGNET (${bslHeatScore}% EST HEAT)</span>`
                             : (magnetBias === 'BEARISH_MAGNET'
-                                ? `<span class="badge badge-rose">BEARISH MAGNET (${sslHeatScore}% HEAT)</span>`
-                                : '<span class="badge badge-cyan">HEATMAP MAPPED</span>'),
-                        metric: `BSL Heat: ${hBslStr} | SSL Heat: ${hSslStr}`,
+                                ? `<span class="badge badge-rose">BEARISH MAGNET (${sslHeatScore}% EST HEAT)</span>`
+                                : '<span class="badge badge-cyan">EST. OHLCV PROXY</span>'),
+                        metric: `BSL Heat: ${hBslStr} | SSL Heat: ${hSslStr} | Mode: ${heatmap.data_type === 'ESTIMATED_OHLCV_LIQUIDITY_PROXY' ? 'Est. OHLCV Liquidity Proxy (No L2 Book)' : 'Est. Liquidity Proxy'}`,
                         extraHtml: `<div style="margin-top:2px;">
                             <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--text-secondary); margin-bottom:3px; font-family:var(--font-mono);">
                                 <span style="color:#f59e0b;">BSL Heat: ${bslHeatScore}%</span>
@@ -4027,24 +4335,45 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                             </div>
                         </div>`,
                         expl: magnetBias === 'BULLISH_MAGNET'
-                            ? `लिक्विडिटी हीटमॅपनुसार वरच्या बाजूला <strong>${hBslStr}</strong> येथे रिटेल ट्रेडर्सचे सर्वाधिक स्टॉपलॉस क्लस्टर्स (BSL Heat: ${bslHeatScore}%) साचले आहेत. मोठ्या संस्था भावाला या लिक्विडिटी मॅग्नेट (<strong>${magnetTargetStr}</strong>) कडे खेचून नेण्याची दाट शक्यता आहे.`
+                            ? `अंदाजित OHLCV लिक्विडिटी हीटमॅपनुसार (Estimated Proxy) वरच्या बाजूला <strong>${hBslStr}</strong> येथे स्टॉपलॉस क्लस्टर्स (BSL Heat: ${bslHeatScore}%) साचले आहेत. मोठ्या संस्था भावाला या लिक्विडिटी मॅग्नेट (<strong>${magnetTargetStr}</strong>) कडे खेचून नेण्याची दाट शक्यता आहे.`
                             : (magnetBias === 'BEARISH_MAGNET'
-                                ? `लिक्विडिटी हीटमॅपनुसार खालच्या बाजूला <strong>${hSslStr}</strong> येथे मोठे सेल-साइड लिक्विडिटी क्लस्टर्स (SSL Heat: ${sslHeatScore}%) तयार झाले आहेत. स्मार्ट मनी हे स्टॉप्स हंट करण्यासाठी किंमत <strong>${magnetTargetStr}</strong> कडे खेचू शकते.`
-                                : `सध्या वरच्या बाजूला (BSL Heat: ${bslHeatScore}%) आणि खालच्या बाजूला (SSL Heat: ${sslHeatScore}%) लिक्विडिटी संतुलित आहे. ज्या बाजूला दाट हीट क्लस्टर (75%+) तयार होईल, त्या दिशेने मोठा वेग (Expansion) येईल.`)
+                                ? `अंदाजित OHLCV लिक्विडिटी हीटमॅपनुसार (Estimated Proxy) खालच्या बाजूला <strong>${hSslStr}</strong> येथे सेल-साइड लिक्विडिटी क्लस्टर्स (SSL Heat: ${sslHeatScore}%) तयार झाले आहेत. स्मार्ट मनी हे स्टॉप्स हंट करण्यासाठी किंमत <strong>${magnetTargetStr}</strong> कडे खेचू शकते.`
+                                : `अंदाजित OHLCV हीटमॅपनुसार सध्या वरच्या बाजूला (BSL Heat: ${bslHeatScore}%) आणि खालच्या बाजूला (SSL Heat: ${sslHeatScore}%) लिक्विडिटी संतुलित आहे. ज्या बाजूला दाट हीट क्लस्टर (75%+) तयार होईल, त्या दिशेने मोठा वेग (Expansion) येईल.`)
                     }
                 ];
 
-                stratGrid.innerHTML = strats.map(s => `
+                const stratKeysByIdx = [
+                    'smc_structure', 'order_blocks_fvg', 'ict_sessions', 'fibonacci_ote',
+                    'liquidity_sweep', 'mtf_alignment', 'rsi_divergence', 'liquidity_heatmap'
+                ];
+                const breakdownRaw = data.strategy_breakdown || (autoSig && autoSig.strategy_breakdown) || [];
+                const bkMap = {};
+                if (Array.isArray(breakdownRaw)) {
+                    breakdownRaw.forEach(item => {
+                        if (item && item.id) bkMap[item.id] = item;
+                    });
+                } else if (breakdownRaw && typeof breakdownRaw === 'object') {
+                    Object.assign(bkMap, breakdownRaw);
+                }
+
+                stratGrid.innerHTML = strats.map((s, idx) => {
+                    const bk = bkMap[stratKeysByIdx[idx]] || null;
+                    const dirVal = bk ? (bk.direction || bk.bias || 'NEUTRAL') : null;
+                    const wtLabel = (bk && bk.weight_pct !== undefined)
+                        ? `<span style="font-size:10px; color:var(--text-muted); margin-left:6px;">[Wt ${bk.weight_pct}% | ${dirVal}]</span>`
+                        : '';
+                    return `
                     <div class="strategy-deep-card ${s.statusClass}">
                         <div class="strat-card-head">
-                            <span class="strat-card-title">${s.num}. ${s.title}</span>
+                            <span class="strat-card-title">${s.num}. ${s.title}${wtLabel}</span>
                             ${s.badgeHtml}
                         </div>
                         <div class="strat-card-metric">${s.metric}</div>
                         ${s.extraHtml || ''}
                         <div class="strat-card-expl">${s.expl}</div>
                     </div>
-                `).join('');
+                `;
+                }).join('');
             }
 
             // Pillar 1: SMC Market Structure
@@ -4775,9 +5104,39 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         /* -------------------------------------------------------------
            Historical Strategy Backtesting Engine
            ------------------------------------------------------------- */
+        function renderPaperPerfSummary(perf) {
+            const elPerf = document.getElementById('livePaperPerfSummary');
+            if (!elPerf || !perf) return;
+            const totalClosed = Number(perf.closed_trades ?? perf.total_closed ?? 0);
+            const totalOpen = Number(perf.open_trades ?? perf.total_open ?? 0);
+            if (totalClosed === 0) {
+                elPerf.textContent = totalOpen > 0
+                    ? `${totalOpen} active paper trade(s) open. 0 closed simulated outcomes yet.`
+                    : (perf.note || 'No closed paper trades yet (0 simulated outcomes).');
+                return;
+            }
+            const wr = perf.win_rate_pct !== null && perf.win_rate_pct !== undefined ? `${perf.win_rate_pct}%` : '--';
+            const netPnl = Number(perf.net_pnl_usd || 0);
+            const expUsd = Number(perf.expectancy_usd || 0);
+            const pf = (perf.profit_factor !== null && perf.profit_factor !== undefined) ? perf.profit_factor : '--';
+            const bvs = perf.buy_vs_sell || {};
+            const bsObj = bvs.BUY || perf.buy_stats || {};
+            const ssObj = bvs.SELL || perf.sell_stats || {};
+            const buyW = `${bsObj.wins || 0}W/${bsObj.losses || 0}L`;
+            const sellW = `${ssObj.wins || 0}W/${ssObj.losses || 0}L`;
+            elPerf.innerHTML = `
+                Closed: <strong>${totalClosed}</strong> (${perf.wins || 0}W/${perf.losses || 0}L, WR ${wr}) |
+                Net P/L: <strong style="color:${netPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-rose)'};">${netPnl >= 0 ? '+' : ''}$${netPnl.toFixed(2)}</strong><br>
+                Exp/Trade: <strong>${expUsd >= 0 ? '+' : ''}$${expUsd.toFixed(2)}</strong> | Avg R:R: <strong>${perf.avg_rr ?? '--'}</strong> | PF: <strong>${pf}</strong><br>
+                BUY: ${buyW} | SELL: ${sellW} | Open: ${totalOpen}
+            `;
+        }
+
         async function runBacktest(evt) {
             const sym = document.getElementById('pairSelect').value;
             const range = document.getElementById('btRange').value;
+            const modeEl = document.getElementById('btMode');
+            const mode = modeEl ? modeEl.value : 'institutional';
             const btn = (evt && (evt.target || evt.currentTarget)) || document.getElementById('btnRunBacktest');
             if (btn) {
                 btn.disabled = true;
@@ -4785,7 +5144,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             }
 
             try {
-                const res = await fetch(`/api/backtest?symbol=${encodeURIComponent(sym)}&interval=${currentInterval}&range=${range}`);
+                const res = await fetch(`/api/backtest?symbol=${encodeURIComponent(sym)}&interval=${currentInterval}&range=${range}&mode=${encodeURIComponent(mode)}&walk_forward=true`);
                 const data = await res.json();
 
                 if (data.status === 'ERROR' || data.status === 'INSUFFICIENT_DATA') {
@@ -4803,10 +5162,49 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 document.getElementById('btMaxDrawdown').textContent = '$' + Number(m.max_drawdown_usd || 0).toFixed(2);
                 document.getElementById('btAvgWinLoss').textContent = `$${Number(m.avg_win_usd || 0).toFixed(1)} / $${Number(m.avg_loss_usd || 0).toFixed(1)}`;
 
+                // Render Walk-Forward In-Sample vs Out-of-Sample Analytics
+                const elWf = document.getElementById('btWalkForwardSummary');
+                if (elWf) {
+                    const wf = data.walk_forward || null;
+                    if (wf && wf.in_sample && wf.out_of_sample) {
+                        const isM = wf.in_sample;
+                        const oosM = wf.out_of_sample;
+                        const isWr = isM.win_rate_pct !== null && isM.win_rate_pct !== undefined ? `${isM.win_rate_pct}%` : 'N/A';
+                        const oosWr = oosM.win_rate_pct !== null && oosM.win_rate_pct !== undefined ? `${oosM.win_rate_pct}%` : 'N/A';
+                        const verdictColor = wf.verdict === 'PASS_OOS_POSITIVE' ? 'var(--accent-green)' : (wf.verdict === 'CAUTION_OOS_NEGATIVE' ? 'var(--accent-rose)' : 'var(--accent-amber)');
+                        elWf.innerHTML = `
+                            IS (${wf.in_sample_bars || 0}b): <strong>${isM.total_trades || 0}</strong>t, WR <strong>${isWr}</strong>, Exp <strong>${isM.expectancy_r ?? 0}R</strong>, $${Number(isM.net_pnl_usd || 0).toFixed(1)}<br>
+                            OOS (${wf.out_of_sample_bars || 0}b): <strong>${oosM.total_trades || 0}</strong>t, WR <strong>${oosWr}</strong>, Exp <strong>${oosM.expectancy_r ?? 0}R</strong>, $${Number(oosM.net_pnl_usd || 0).toFixed(1)}
+                            | <strong style="color:${verdictColor};">${wf.verdict || ''}</strong>
+                        `;
+                    } else {
+                        elWf.textContent = 'Walk-forward split requires at least 35 candles in selected range.';
+                    }
+                }
+
+                // Render Expectancy, Avg R:R, BUY vs SELL & Session Breakdown
+                const elSb = document.getElementById('btSessionBuySellSummary');
+                if (elSb) {
+                    const bvs = m.buy_vs_sell || {};
+                    const bs = bvs.BUY || m.buy_stats || {};
+                    const ss = bvs.SELL || m.sell_stats || {};
+                    const sessObj = m.session_breakdown || {};
+                    const sessStr = Object.keys(sessObj).map(k => {
+                        const s = sessObj[k];
+                        return `${k}: ${s.trades}t ($${Number(s.pnl_usd ?? s.net_pnl_usd ?? 0).toFixed(0)})`;
+                    }).join(' | ') || 'No session trades';
+                    elSb.innerHTML = `
+                        Expectancy: <strong>${(m.expectancy_r ?? 0) >= 0 ? '+' : ''}${m.expectancy_r ?? 0}R</strong> ($${Number(m.expectancy_usd || 0).toFixed(2)}/t) | Avg R:R: <strong>${m.avg_rr ?? 0}</strong> (${data.interval || currentInterval})<br>
+                        BUY: <strong>${bs.trades || 0}</strong>t (${bs.wins || 0}W/${bs.losses || 0}L, $${Number(bs.pnl_usd ?? bs.net_pnl_usd ?? 0).toFixed(0)}) |
+                        SELL: <strong>${ss.trades || 0}</strong>t (${ss.wins || 0}W/${ss.losses || 0}L, $${Number(ss.pnl_usd ?? ss.net_pnl_usd ?? 0).toFixed(0)})<br>
+                        Sessions: ${sessStr}
+                    `;
+                }
+
                 const tbody = document.getElementById('backtestBody');
                 tbody.innerHTML = '';
                 if (!data.trades || !data.trades.length) {
-                    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:15px; color:var(--text-muted);">No breakout setups occurred within selected range.</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:15px; color:var(--text-muted);">No setups met quality filters within selected range.</td></tr>';
                     return;
                 }
 
@@ -6227,9 +6625,41 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     }
                 }
             } else {
+                const prevAction = lastAnnouncedActionBySymbol[sym];
+                const isPaused = Boolean(data.signal_engine_paused);
                 // Signal has expired or returned to waiting/neutral
                 lastAnnouncedActionBySymbol[sym] = null;
                 delete lastNotifiedSignalBySymbol[sym];
+
+                // State-backed Marathi status notification (only on critical pause transition or signal completion, 5-min anti-spam cooldown)
+                if (voiceAlertsEnabled && !isGlobalVoiceBusy && (now - (lastGlobalSpokenTime || 0) >= 15000)) {
+                    if (!window._lastStateVoiceMsBySym) window._lastStateVoiceMsBySym = {};
+                    if (!window._lastPausedStateBySym) window._lastPausedStateBySym = {};
+                    const lastStateMs = window._lastStateVoiceMsBySym[sym] || 0;
+                    const wasPaused = Boolean(window._lastPausedStateBySym[sym]);
+                    let mrText = null;
+                    if (isPaused && !wasPaused && (now - lastStateMs >= 300000)) {
+                        mrText = sym.includes('XAU')
+                            ? 'गोल्ड डेटा फीड उपलब्ध नाही, सिग्नल इंजिन तात्पुरते थांबवले आहे'
+                            : 'बिटकॉईन डेटा फीड उपलब्ध नाही, सिग्नल इंजिन तात्पुरते थांबवले आहे';
+                    } else if ((prevAction === 'BUY' || prevAction === 'SELL') && (now - lastStateMs >= 120000)) {
+                        mrText = sym.includes('XAU')
+                            ? 'गोल्ड मधील सक्रिय सिग्नल पूर्ण किंवा रद्द झाला आहे, मार्केट सध्या प्रतीक्षेत आहे'
+                            : 'बिटकॉईन मधील सक्रिय सिग्नल पूर्ण किंवा रद्द झाला आहे, मार्केट सध्या प्रतीक्षेत आहे';
+                    }
+                    window._lastPausedStateBySym[sym] = isPaused;
+                    if (mrText) {
+                        window._lastStateVoiceMsBySym[sym] = now;
+                        lastGlobalSpokenTime = now;
+                        isGlobalVoiceBusy = true;
+                        const ttsUrl = `/api/tts?lang=mr&text=${encodeURIComponent(mrText)}`;
+                        const releaseVoice = () => { setTimeout(() => { isGlobalVoiceBusy = false; }, 1000); };
+                        playRealAudio(ttsUrl, releaseVoice, () => {
+                            if ('speechSynthesis' in window) speakFemaleVoice(mrText, releaseVoice);
+                            else releaseVoice();
+                        });
+                    }
+                }
             }
         }
 
@@ -6245,6 +6675,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             const daily = parseFloat(document.getElementById('cfgDailyLimit').value);
             const risk = parseFloat(document.getElementById('cfgTradeRisk').value);
             const maxPos = parseInt(document.getElementById('cfgMaxPos').value);
+            const elMinRR = document.getElementById('cfgMinRR');
+            const elMaxSess = document.getElementById('cfgMaxSessSignals');
+            const minRR = elMinRR ? parseFloat(elMinRR.value) : 2.0;
+            const maxSess = elMaxSess ? parseInt(elMaxSess.value) : 5;
 
             try {
                 const res = await fetch('/api/config', {
@@ -6253,13 +6687,16 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     body: JSON.stringify({
                         daily_loss_limit_usd: daily,
                         max_risk_per_trade_usd: risk,
-                        max_open_positions: maxPos
+                        max_open_positions: maxPos,
+                        min_reward_risk: minRR,
+                        max_signals_per_session: maxSess
                     })
                 });
                 const ans = await res.json();
                 if (ans.success) {
                     document.getElementById('healthRiskCap').textContent = `$${risk.toFixed(2)} / trade`;
                     closeRiskModal();
+                    fetchObservation();
                 }
             } catch (e) {
                 console.error("Config save error:", e);
@@ -6273,6 +6710,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 document.getElementById('cfgDailyLimit').value = cfg.daily_loss_limit_usd || 150.0;
                 document.getElementById('cfgTradeRisk').value = cfg.max_risk_per_trade_usd || 50.0;
                 document.getElementById('cfgMaxPos').value = cfg.max_open_positions || 3;
+                const elMinRR = document.getElementById('cfgMinRR');
+                const elMaxSess = document.getElementById('cfgMaxSessSignals');
+                if (elMinRR) elMinRR.value = cfg.min_reward_risk || 2.0;
+                if (elMaxSess) elMaxSess.value = cfg.max_signals_per_session || 5;
                 document.getElementById('healthRiskCap').textContent = `$${(cfg.max_risk_per_trade_usd || 50.0).toFixed(2)} / trade`;
             } catch (e) {
                 console.error("Config fetch error:", e);
@@ -6963,7 +7404,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </body>
 </html>
 """
-
 SW_JS_CONTENT = """// RUSHI THE TRADER - Service Worker for Mobile Notification Bar Alerts & Background Signals
 const SW_VERSION = 'v1.1.0';
 
@@ -7141,21 +7581,24 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
 
-        # Cloud TTS Proxy Endpoint (High-Definition Indian English Female Voice MP3)
+        # Cloud TTS Proxy Endpoint (High-Definition Indian English / Marathi Voice MP3)
         if path == "/api/tts":
             q_text = params.get("text", ["Hello"])[0][:250]
+            q_lang_raw = params.get("lang", ["en-IN"])[0].strip()
+            q_lang = q_lang_raw if q_lang_raw in ("en-IN", "mr", "hi-IN", "en") else "en-IN"
+            cache_key = f"{q_lang}:{q_text}"
             audio_bytes = None
-            if q_text in TTS_AUDIO_CACHE:
-                audio_bytes = TTS_AUDIO_CACHE[q_text]
+            if cache_key in TTS_AUDIO_CACHE:
+                audio_bytes = TTS_AUDIO_CACHE[cache_key]
             else:
                 try:
                     enc_text = urllib.parse.quote(q_text)
-                    g_url = f"https://translate.google.com/translate_tts?ie=UTF-8&tl=en-IN&client=tw-ob&q={enc_text}"
+                    g_url = f"https://translate.google.com/translate_tts?ie=UTF-8&tl={urllib.parse.quote(q_lang)}&client=tw-ob&q={enc_text}"
                     req = urllib.request.Request(g_url, headers={"User-Agent": "Mozilla/5.0"})
                     with urllib.request.urlopen(req, timeout=4) as resp:
                         audio_bytes = resp.read()
                         if len(TTS_AUDIO_CACHE) < 150:
-                            TTS_AUDIO_CACHE[q_text] = audio_bytes
+                            TTS_AUDIO_CACHE[cache_key] = audio_bytes
                 except Exception:
                     audio_bytes = None
 
@@ -7244,27 +7687,43 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                             LIVE_TICKS[canon] = live
                             save_cached_live_tick(canon, live)
 
+                obs_cfg = {
+                    "budget": 5000.0,
+                    "leverage": 30.0,
+                    "max_loss_per_trade_usd": RISK_CONFIG.get("max_risk_per_trade_usd", 50.0),
+                    "daily_loss_limit_usd": RISK_CONFIG.get("daily_loss_limit_usd", 150.0),
+                    "min_reward_risk": RISK_CONFIG.get("min_reward_risk", 2.0),
+                    "max_signals_per_session": RISK_CONFIG.get("max_signals_per_session", 5),
+                    "daily_realized_pnl_usd": _compute_today_paper_pnl(),
+                    "paper": True,
+                }
                 obs = observe_pair(
                     sym,
                     interval=interval,
+                    config=obs_cfg,
                     offline_data=self.OFFLINE_DATA,
                     live_tick=live,
+                    strategy_weights=RISK_CONFIG.get("confluence_weights"),
                 )
-                if self.OFFLINE_DATA is None and live:
+                tick_age_sec = (time.time() - float(live.get("received_at", 0) or 0)) if live else 999999.0
+                if self.OFFLINE_DATA is None and live and tick_age_sec < 180.0:
                     obs["indicative_mid"] = live["mid"]
                     obs["latest_price"] = live["mid"]
                     obs["indicative_bid"] = live["bid"]
                     obs["indicative_ask"] = live["ask"]
                     pip_div = 0.10 if "XAU" in canon else (1.0 if "BTC" in canon else (0.01 if "JPY" in canon else 0.0001))
                     obs["spread_pips"] = round(max(0.0, live["ask"] - live["bid"]) / pip_div, 1)
-                    obs["data_freshness"] = "LIVE (0s ago)"
+                    obs["data_freshness"] = f"LIVE ({int(tick_age_sec)}s ago)"
                     obs["source"] = "Twelve Data Real-Time (Retail Spot Feed)"
-                    obs["status"] = "LIVE / ACTIVE (Twelve Data Spot Feed)"
+                    if not obs.get("signal_engine_paused"):
+                        obs["status"] = "LIVE / ACTIVE (Twelve Data Spot Feed)"
+                        obs["feed_status"] = "LIVE / RELIABLE"
                     obs["market_state"] = "ACTIVE (24/7 Spot)" if ("XAU" in canon or "BTC" in canon) else "ACTIVE (Twelve Data Real-Time)"
                     obs["is_market_open"] = True
                     obs["is_live_24_7"] = ("XAU" in canon or "BTC" in canon)
                     obs["active_sessions"] = ["24/7 Spot Benchmark"] if ("XAU" in canon or "BTC" in canon) else obs.get("active_sessions", ["Open Session"])
-                    obs["reason"] = f"Twelve Data Real-Time spot feed active for {canon}. Direct institutional spot rates."
+                    if not obs.get("signal_engine_paused"):
+                        obs["reason"] = f"Twelve Data Real-Time spot feed active for {canon}. Direct institutional spot rates."
                     if obs.get("auto_signal"):
                         auto = obs["auto_signal"]
                         auto["is_market_open"] = True
@@ -7273,6 +7732,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                             if auto.get("entry_reference") and live.get("mid"):
                                 if abs(auto["entry_reference"] - live["mid"]) / live["mid"] > 0.25:
                                     auto["entry_reference"] = live["mid"]
+                obs["paper_performance"] = compute_paper_performance_summary(PAPER_JOURNAL)
+                obs["risk_config"] = {
+                    "max_risk_per_trade_usd": RISK_CONFIG.get("max_risk_per_trade_usd", 50.0),
+                    "daily_loss_limit_usd": RISK_CONFIG.get("daily_loss_limit_usd", 150.0),
+                    "min_reward_risk": RISK_CONFIG.get("min_reward_risk", 2.0),
+                    "max_signals_per_session": RISK_CONFIG.get("max_signals_per_session", 5),
+                }
                 if "XAU" in canon and GOLD_CALIBRATION["offset"] != 0.0:
                     c_off = GOLD_CALIBRATION["offset"]
                     if obs.get("indicative_mid") is not None:
@@ -7533,6 +7999,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "liquidity_heatmap": obs.get("liquidity_heatmap"),
                     "ict": obs.get("ict"),
                     "divergence": obs.get("divergence"),
+                    "mtf": obs.get("mtf"),
+                    "regime": obs.get("regime"),
+                    "volatility": obs.get("volatility"),
+                    "data_quality": obs.get("data_quality"),
+                    "strategy_breakdown": obs.get("strategy_breakdown", []),
+                    "why_generated": obs.get("why_generated", []),
+                    "why_rejected": obs.get("why_rejected", []),
+                    "confirming_strategies": obs.get("confirming_strategies", []),
+                    "conflicting_strategies": obs.get("conflicting_strategies", []),
                     "auto_signal": obs.get("auto_signal"),
                     "paper_simulation": obs.get("paper_simulation"),
                     "timestamp": obs.get("timestamp_et", ""),
@@ -7549,11 +8024,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             return
 
-        # 5. API: Historical Strategy Backtest (Range Breakout + 2R Plan)
+        # 5. API: Historical Strategy Backtest (Range Breakout or 8-Strategy Institutional + Walk-Forward)
         if path == "/api/backtest":
             sym = params.get("symbol", ["XAU/USD"])[0]
             interval = params.get("interval", ["5m"])[0]
             range_period = params.get("range", ["5d"])[0]
+            bt_mode = params.get("mode", ["range_breakout"])[0]
+            wf_flag = params.get("walk_forward", ["true"])[0].lower() != "false"
             canon = normalize_symbol(sym)
             try:
                 td_key = TWELVE_DATA_CONFIG.get("api_key") if TWELVE_DATA_CONFIG.get("enabled") else None
@@ -7564,6 +8041,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     offline_data=self.OFFLINE_DATA,
                     max_loss_usd=RISK_CONFIG.get("max_risk_per_trade_usd", 50.0),
                     twelve_data_api_key=td_key,
+                    mode=bt_mode,
+                    walk_forward=wf_flag,
                 )
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -7575,6 +8054,17 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e), "paper_mode": True}).encode("utf-8"))
+            return
+
+        # 5b. API: Live Paper Observation Performance Analytics
+        if path == "/api/performance":
+            perf = compute_paper_performance_summary(PAPER_JOURNAL)
+            perf["paper_mode"] = True
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("X-Paper-Trading-Only", "true")
+            self.end_headers()
+            self.wfile.write(json.dumps(perf).encode("utf-8"))
             return
 
         # 6. API: Paper Journal
@@ -7966,9 +8456,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 daily_limit = float(payload.get("daily_loss_limit_usd", RISK_CONFIG["daily_loss_limit_usd"]))
                 trade_limit = float(payload.get("max_risk_per_trade_usd", RISK_CONFIG["max_risk_per_trade_usd"]))
                 max_pos = int(payload.get("max_open_positions", RISK_CONFIG["max_open_positions"]))
+                min_rr = float(payload.get("min_reward_risk", RISK_CONFIG.get("min_reward_risk", 2.0)))
+                max_sess_sig = int(payload.get("max_signals_per_session", RISK_CONFIG.get("max_signals_per_session", 5)))
                 RISK_CONFIG["daily_loss_limit_usd"] = max(10.0, min(1000.0, daily_limit))
                 RISK_CONFIG["max_risk_per_trade_usd"] = max(5.0, min(200.0, trade_limit))
                 RISK_CONFIG["max_open_positions"] = max(1, min(10, max_pos))
+                RISK_CONFIG["min_reward_risk"] = max(1.0, min(5.0, min_rr))
+                RISK_CONFIG["max_signals_per_session"] = max(1, min(25, max_sess_sig))
+                if isinstance(payload.get("confluence_weights"), dict):
+                    RISK_CONFIG["confluence_weights"] = normalize_strategy_weights(payload["confluence_weights"])
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()

@@ -75,8 +75,11 @@ def detect_market_structure(
             "trend": "NEUTRAL",
             "bos": None,
             "choch": None,
+            "latest_bos": None,
+            "latest_choch": None,
             "structure_points": [],
             "recent_events": [],
+            "swing_labels": [],
         }
 
     highs = [s for s in swings if s["type"] == "HIGH"]
@@ -84,6 +87,7 @@ def detect_market_structure(
 
     events = []
     current_trend = "NEUTRAL"
+    swing_labels = []
 
     # Analyze swing transitions
     if len(highs) >= 2 and len(lows) >= 2:
@@ -91,6 +95,10 @@ def detect_market_structure(
         curr_h = highs[-1]["price"]
         prev_l = lows[-2]["price"]
         curr_l = lows[-1]["price"]
+
+        h_tag = "HH" if curr_h > prev_h else ("LH" if curr_h < prev_h else "EQH")
+        l_tag = "HL" if curr_l > prev_l else ("LL" if curr_l < prev_l else "EQL")
+        swing_labels = [h_tag, l_tag]
 
         if curr_h > prev_h and curr_l > prev_l:
             current_trend = "BULLISH"  # Higher Highs & Higher Lows
@@ -156,6 +164,7 @@ def detect_market_structure(
         "recent_events": events[-5:],
         "recent_highs": [h["price"] for h in highs[-3:]],
         "recent_lows": [l["price"] for l in lows[-3:]],
+        "swing_labels": swing_labels,
     }
 
 
@@ -292,21 +301,36 @@ def detect_fair_value_gaps(
     """
     n = len(candles)
     if n < 3:
-        return {"all_fvgs": [], "active_fvgs": [], "nearest_bullish_fvg": None, "nearest_bearish_fvg": None}
+        return {
+            "all_fvgs": [],
+            "active_fvgs": [],
+            "validated_fvgs": [],
+            "nearest_bullish_fvg": None,
+            "nearest_bearish_fvg": None,
+            "inside_fvg": None,
+        }
 
     start_idx = max(0, n - lookback_bars)
     current_price = candles[-1]["close"]
+
+    # Compute ATR baseline to avoid treating tiny noise gaps as institutional imbalances
+    trs = [max(c["high"] - c["low"], 1e-6) for c in candles[-min(15, n):]]
+    atr_ref = sum(trs) / max(1, len(trs))
     fvgs = []
 
     for i in range(start_idx + 2, n):
         c1 = candles[i - 2]
         c2 = candles[i - 1]
         c3 = candles[i]
+        c2_body = abs(c2["close"] - c2["open"])
 
         # Bullish FVG
         if c1["high"] < c3["low"]:
             gap_bottom = c1["high"]
             gap_top = c3["low"]
+            gap_size = gap_top - gap_bottom
+            gap_atr_ratio = gap_size / max(1e-6, atr_ref)
+            has_displacement = (c2["close"] > c2["open"]) and (c2_body >= atr_ref * 0.45 or gap_atr_ratio >= 0.15)
             # Check mitigation by bars after i
             filled = False
             for k in range(i + 1, n):
@@ -320,6 +344,9 @@ def detect_fair_value_gaps(
                 "top": round(gap_top, 5),
                 "bottom": round(gap_bottom, 5),
                 "consequent_encroachment": round((gap_top + gap_bottom) / 2.0, 5),  # 50% FVG mid
+                "gap_size": round(gap_size, 5),
+                "gap_atr_ratio": round(gap_atr_ratio, 2),
+                "has_displacement": has_displacement,
                 "timestamp": c2.get("timestamp"),
                 "filled": filled,
                 "active": not filled,
@@ -329,6 +356,9 @@ def detect_fair_value_gaps(
         if c1["low"] > c3["high"]:
             gap_top = c1["low"]
             gap_bottom = c3["high"]
+            gap_size = gap_top - gap_bottom
+            gap_atr_ratio = gap_size / max(1e-6, atr_ref)
+            has_displacement = (c2["close"] < c2["open"]) and (c2_body >= atr_ref * 0.45 or gap_atr_ratio >= 0.15)
             filled = False
             for k in range(i + 1, n):
                 if candles[k]["high"] >= gap_top:
@@ -341,12 +371,16 @@ def detect_fair_value_gaps(
                 "top": round(gap_top, 5),
                 "bottom": round(gap_bottom, 5),
                 "consequent_encroachment": round((gap_top + gap_bottom) / 2.0, 5),
+                "gap_size": round(gap_size, 5),
+                "gap_atr_ratio": round(gap_atr_ratio, 2),
+                "has_displacement": has_displacement,
                 "timestamp": c2.get("timestamp"),
                 "filled": filled,
                 "active": not filled,
             })
 
     active_fvgs = [f for f in fvgs if f["active"]]
+    validated_fvgs = [f for f in active_fvgs if f.get("has_displacement")]
     active_bullish = [f for f in active_fvgs if f["type"] == "BULLISH_FVG"]
     active_bearish = [f for f in active_fvgs if f["type"] == "BEARISH_FVG"]
 
@@ -367,10 +401,42 @@ def detect_fair_value_gaps(
     return {
         "all_fvgs": fvgs[-10:],
         "active_fvgs": active_fvgs[-6:],
+        "validated_fvgs": validated_fvgs[-6:],
         "nearest_bullish_fvg": nearest_bullish_fvg,
         "nearest_bearish_fvg": nearest_bearish_fvg,
         "inside_fvg": inside_fvg,
     }
+
+
+def detect_ob_fvg_confluence(
+    order_blocks: Dict[str, Any],
+    fvgs: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Detect spatial overlaps where Order Blocks and Fair Value Gaps align."""
+    confluences: List[Dict[str, Any]] = []
+    active_obs = (order_blocks.get("active_bullish_ob") or []) + (order_blocks.get("active_bearish_ob") or [])
+    active_fvgs = fvgs.get("active_fvgs") or []
+
+    for ob in active_obs:
+        ob_dir = "BULLISH" if ob.get("type") == "BULLISH_OB" else "BEARISH"
+        ob_height = max(1e-6, ob["top"] - ob["bottom"])
+        for fvg in active_fvgs:
+            fvg_dir = "BULLISH" if fvg.get("type") == "BULLISH_FVG" else "BEARISH"
+            if ob_dir != fvg_dir:
+                continue
+            # Check direct overlap or tight adjacency within 0.5 * OB range
+            gap_apart = max(0.0, max(ob["bottom"], fvg["bottom"]) - min(ob["top"], fvg["top"]))
+            if gap_apart <= ob_height * 0.6:
+                confluences.append({
+                    "direction": ob_dir,
+                    "type": f"{ob_dir}_OB_FVG_CONFLUENCE",
+                    "ob_zone": [ob["bottom"], ob["top"]],
+                    "fvg_zone": [fvg["bottom"], fvg["top"]],
+                    "combined_bottom": min(ob["bottom"], fvg["bottom"]),
+                    "combined_top": max(ob["top"], fvg["top"]),
+                    "has_displacement": bool(fvg.get("has_displacement")),
+                })
+    return confluences
 
 
 def analyze_smc(
@@ -396,6 +462,7 @@ def analyze_smc(
     structure = detect_market_structure(candles, swings)
     order_blocks = detect_order_blocks(candles, swings)
     fvgs = detect_fair_value_gaps(candles)
+    ob_fvg_confluences = detect_ob_fvg_confluence(order_blocks, fvgs)
 
     # Dealing range calculation
     if swings:
@@ -415,6 +482,7 @@ def analyze_smc(
         "structure": structure,
         "order_blocks": order_blocks,
         "fvgs": fvgs,
+        "ob_fvg_confluences": ob_fvg_confluences,
         "dealing_range": {
             "high": round(recent_high, 5),
             "low": round(recent_low, 5),

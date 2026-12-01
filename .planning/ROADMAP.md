@@ -35,3 +35,8 @@
   - Check #8 (Inter-Market Triad SMT) and Check #9 (CISD + FVG Displacement & Spread Guard).
   - Marathi/English strategy rationale integration and Indian Voice Alert on 90%+ A+ Sniper signals.
 
+## Milestone 6: Advanced Institutional Signal Intelligence Engine (8-Strategy Unified Platform)
+- [x] Phase 11: Real-Time Data Validation, Multi-Timeframe Hierarchy (`D1/H4/H1/M30/M15/M5`), & Market Regime Classifier (`forex/data.py`, `forex/mtf.py`, `forex/regime.py`)
+- [x] Phase 12: 8-Strategy Enhancements, Configurable Weighted Confluence & Correlation Deduplication (`forex/smc.py`, `forex/fibonacci.py`, `forex/ict.py`, `forex/liquidity.py`, `forex/divergence.py`, `forex/confluence.py`, `forex/signals.py`, `forex/observe.py`)
+- [x] Phase 13: Walk-Forward Backtest, Live Paper Performance Tracker, Risk Limits, & Dashboard UI/Voice Upgrades (`forex/backtest.py`, `forex/dashboard.py`, `index.html`, `public/index.html`)
+

@@ -145,6 +145,10 @@ def detect_divergence(
             "detected": False,
             "type": "NONE",
             "bias": "NEUTRAL",
+            "role": "SUPPORTING_CONFIRMATION",
+            "is_independent_trigger": False,
+            "pivot_confirmed": False,
+            "pivot_confirm_bars": lookback,
             "description": "Insufficient candle history for divergence analysis",
             "grade_boost": 0,
             "details": {},
@@ -176,6 +180,10 @@ def detect_divergence(
                         "type": "HIDDEN_BULLISH",
                         "bias": "BUY",
                         "is_continuation": True,
+                        "role": "SUPPORTING_CONFIRMATION",
+                        "is_independent_trigger": False,
+                        "pivot_confirmed": True,
+                        "pivot_confirm_bars": lookback,
                         "description": (
                             f"Hidden Bullish Divergence (Price HL {curr_l['price']:.2f} > {prev_l['price']:.2f} "
                             f"vs RSI LL {curr_l['rsi']:.1f} < {prev_l['rsi']:.1f})  -  Trend Continuation"
@@ -210,6 +218,10 @@ def detect_divergence(
                         "type": "HIDDEN_BEARISH",
                         "bias": "SELL",
                         "is_continuation": True,
+                        "role": "SUPPORTING_CONFIRMATION",
+                        "is_independent_trigger": False,
+                        "pivot_confirmed": True,
+                        "pivot_confirm_bars": lookback,
                         "description": (
                             f"Hidden Bearish Divergence (Price LH {curr_h['price']:.2f} < {prev_h['price']:.2f} "
                             f"vs RSI HH {curr_h['rsi']:.1f} > {prev_h['rsi']:.1f})  -  Trend Continuation"
@@ -243,6 +255,10 @@ def detect_divergence(
                         "type": "REGULAR_BULLISH",
                         "bias": "BUY",
                         "is_continuation": False,
+                        "role": "SUPPORTING_CONFIRMATION",
+                        "is_independent_trigger": False,
+                        "pivot_confirmed": True,
+                        "pivot_confirm_bars": lookback,
                         "description": (
                             f"Regular Bullish Divergence (Price LL {curr_l['price']:.2f} < {prev_l['price']:.2f} "
                             f"vs RSI HL {curr_l['rsi']:.1f} > {prev_l['rsi']:.1f})  -  Potential Reversal"
@@ -276,6 +292,10 @@ def detect_divergence(
                         "type": "REGULAR_BEARISH",
                         "bias": "SELL",
                         "is_continuation": False,
+                        "role": "SUPPORTING_CONFIRMATION",
+                        "is_independent_trigger": False,
+                        "pivot_confirmed": True,
+                        "pivot_confirm_bars": lookback,
                         "description": (
                             f"Regular Bearish Divergence (Price HH {curr_h['price']:.2f} > {prev_h['price']:.2f} "
                             f"vs RSI LH {curr_h['rsi']:.1f} < {prev_h['rsi']:.1f})  -  Potential Reversal"
@@ -296,6 +316,10 @@ def detect_divergence(
         "detected": False,
         "type": "NONE",
         "bias": "NEUTRAL",
+        "role": "SUPPORTING_CONFIRMATION",
+        "is_independent_trigger": False,
+        "pivot_confirmed": False,
+        "pivot_confirm_bars": lookback,
         "description": "No significant divergence detected",
         "grade_boost": 0,
         "details": {},

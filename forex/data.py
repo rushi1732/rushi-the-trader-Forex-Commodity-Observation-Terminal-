@@ -356,17 +356,22 @@ def parse_yahoo_chart(data: Dict[str, Any], symbol: str) -> Dict[str, Any]:
         })
 
     latest_close = candles[-1]["close"] if candles else meta.get("regularMarketPrice")
+    gran = meta.get("dataGranularity", "5m")
+    candles_clean, data_quality = validate_and_clean_candles(candles, interval=gran)
+    if candles_clean:
+        latest_close = candles_clean[-1]["close"]
 
     return {
         "symbol": normalize_symbol(symbol),
         "yahoo_ticker": meta.get("symbol", pair_to_yahoo_ticker(symbol)),
         "currency": meta.get("currency", "USD"),
-        "granularity": meta.get("dataGranularity", "5m"),
-        "candles_count": len(candles),
+        "granularity": gran,
+        "candles_count": len(candles_clean),
         "latest_price": latest_close,
         "price_type": "INDICATIVE_MID",
         "disclaimer": INDICATIVE_DISCLAIMER,
-        "candles": candles,
+        "candles": candles_clean,
+        "data_quality": data_quality,
     }
 
 
@@ -413,18 +418,120 @@ def parse_twelve_data_chart(data: Dict[str, Any], symbol: str, interval: str = "
         except Exception:
             continue
 
-    latest_close = candles[-1]["close"] if candles else None
+    canon_norm = normalize_symbol(symbol)
+    candles_clean, data_quality = validate_and_clean_candles(candles, interval=interval)
+    latest_close = candles_clean[-1]["close"] if candles_clean else None
     meta = data.get("meta", {})
     return {
-        "symbol": canon,
+        "symbol": canon_norm,
         "source": "Twelve Data (Retail Spot Broker Feed)",
         "currency": meta.get("currency_quote", "USD"),
         "granularity": interval,
-        "candles_count": len(candles),
+        "candles_count": len(candles_clean),
         "latest_price": latest_close,
         "price_type": "SPOT_RETAIL_MID",
         "disclaimer": "Twelve Data API Spot Feed  -  Real-time Spot Forex/Gold Rates",
-        "candles": candles,
+        "candles": candles_clean,
+        "data_quality": data_quality,
+    }
+
+
+def _interval_to_seconds(interval: str) -> int:
+    """Convert standard interval string into expected seconds per candle."""
+    s = (interval or "5m").lower().strip()
+    mapping = {
+        "1m": 60, "1min": 60,
+        "5m": 300, "5min": 300,
+        "15m": 900, "15min": 900,
+        "30m": 1800, "30min": 1800,
+        "1h": 3600, "60min": 3600,
+        "4h": 14400, "240min": 14400,
+        "1d": 86400, "1day": 86400,
+    }
+    return mapping.get(s, 300)
+
+
+def validate_and_clean_candles(
+    candles: List[Dict[str, Any]],
+    interval: str = "5m",
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Validate OHLC integrity, deduplicate timestamps, sort chronologically, and detect gaps."""
+    if not candles:
+        return [], {
+            "total_raw": 0,
+            "total_clean": 0,
+            "duplicates_removed": 0,
+            "invalid_bars_dropped": 0,
+            "missing_bars_count": 0,
+            "completeness_pct": 0.0,
+            "is_reliable": False,
+            "anomalies": ["No candles returned from data feed"],
+        }
+
+    total_raw = len(candles)
+    dedup_map: Dict[int, Dict[str, Any]] = {}
+    duplicates_removed = 0
+    invalid_bars_dropped = 0
+    anomalies: List[str] = []
+
+    for c in candles:
+        try:
+            ts = int(c.get("timestamp") or c.get("time") or 0)
+            o = float(c["open"])
+            h = float(c["high"])
+            l = float(c["low"])
+            cl = float(c["close"])
+            if ts <= 0 or min(o, h, l, cl) <= 0 or any(x != x for x in (o, h, l, cl)):
+                invalid_bars_dropped += 1
+                continue
+            fixed_h = max(h, o, cl)
+            fixed_l = min(l, o, cl)
+            item = dict(c)
+            item["timestamp"] = ts
+            if "time" not in item or isinstance(item["time"], int):
+                item["time"] = ts
+            item["open"] = o
+            item["high"] = fixed_h
+            item["low"] = fixed_l
+            item["close"] = cl
+            if ts in dedup_map:
+                duplicates_removed += 1
+            dedup_map[ts] = item
+        except Exception:
+            invalid_bars_dropped += 1
+
+    cleaned = [dedup_map[k] for k in sorted(dedup_map.keys())]
+    step = _interval_to_seconds(interval)
+    missing_bars_count = 0
+
+    for i in range(1, len(cleaned)):
+        gap = cleaned[i]["timestamp"] - cleaned[i - 1]["timestamp"]
+        # Count intraday missing bars (ignore multi-hour/weekend maintenance closures > 8x step)
+        if gap > step * 1.5 and gap <= step * 8:
+            missing_bars_count += max(1, int(round(gap / step)) - 1)
+
+    total_clean = len(cleaned)
+    expected_total = total_clean + missing_bars_count
+    completeness_pct = round((total_clean / max(1, expected_total)) * 100.0, 1) if total_clean > 0 else 0.0
+
+    if duplicates_removed > 0:
+        anomalies.append(f"Removed {duplicates_removed} duplicate timestamp bars")
+    if invalid_bars_dropped > 0:
+        anomalies.append(f"Dropped {invalid_bars_dropped} corrupted/zero OHLC bars")
+    if missing_bars_count > 3:
+        anomalies.append(f"Detected {missing_bars_count} missing intraday bars in sequence")
+
+    is_reliable = (total_clean > 0) and (invalid_bars_dropped / max(1, total_raw) < 0.30)
+
+    return cleaned, {
+        "total_raw": total_raw,
+        "total_clean": total_clean,
+        "duplicates_removed": duplicates_removed,
+        "invalid_bars_dropped": invalid_bars_dropped,
+        "missing_bars_count": missing_bars_count,
+        "completeness_pct": completeness_pct,
+        "is_reliable": is_reliable,
+        "anomalies": anomalies,
     }
 
 
