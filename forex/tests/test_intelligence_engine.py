@@ -10,6 +10,7 @@ Verifies:
 """
 
 import json
+import os
 import threading
 import time
 import unittest
@@ -378,6 +379,39 @@ class TestIntelligenceDashboardAPI(unittest.TestCase):
         )
         self.assertGreater(obs2["latest_price"], 3600.0)
         self.assertNotEqual((obs2.get("auto_signal") or {}).get("entry_reference"), 2755.0)
+
+    def test_live_fetch_chart_uses_twelvedata_only_no_yahoo(self):
+        import forex.data as fdata
+        from forex.data import fetch_chart
+
+        called_urls = []
+        orig_http_get = fdata.http_get
+        orig_td_dir = fdata.TD_CHART_CACHE_DIR
+        orig_tmp_td_dir = fdata.TMP_TD_CHART_CACHE_DIR
+        orig_cache = dict(fdata._TD_CHART_CACHE)
+
+        def spy_http_get(url: str, timeout: int = 8) -> str:
+            called_urls.append(url)
+            raise RuntimeError("Simulated Twelve Data API failure")
+
+        fdata.http_get = spy_http_get
+        fake_dir = os.path.join(os.path.dirname(__file__), "__nonexistent_td_cache__")
+        fdata.TD_CHART_CACHE_DIR = fake_dir
+        fdata.TMP_TD_CHART_CACHE_DIR = fake_dir
+        fdata._TD_CHART_CACHE.clear()
+        try:
+            with self.assertRaises(RuntimeError):
+                fetch_chart("XAU/USD", interval="5m")
+        finally:
+            fdata.http_get = orig_http_get
+            fdata.TD_CHART_CACHE_DIR = orig_td_dir
+            fdata.TMP_TD_CHART_CACHE_DIR = orig_tmp_td_dir
+            fdata._TD_CHART_CACHE.update(orig_cache)
+
+        self.assertTrue(len(called_urls) >= 1)
+        for u in called_urls:
+            self.assertIn("twelvedata.com", u)
+            self.assertNotIn("yahoo.com", u)
 
 
 if __name__ == "__main__":

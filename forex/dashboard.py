@@ -7858,34 +7858,40 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             canon = normalize_symbol(sym)
             try:
                 chart = None
-                source_feed = "Yahoo Finance Indicative"
-                min_bars = 10 if self.OFFLINE_DATA is not None else 30
-                if TWELVE_DATA_CONFIG.get("enabled") and TWELVE_DATA_CONFIG.get("api_key") and self.OFFLINE_DATA is None:
+                is_offline_req = self.OFFLINE_DATA is not None
+                source_feed = "Yahoo Finance Indicative" if is_offline_req else "Twelve Data Real-Time (Retail Spot Feed)"
+                min_bars = 10 if is_offline_req else 15
+                if not is_offline_req and TWELVE_DATA_CONFIG.get("enabled") and TWELVE_DATA_CONFIG.get("api_key"):
                     try:
                         chart = fetch_twelve_data_chart(
                             symbol=canon,
                             interval=interval,
                             api_key=TWELVE_DATA_CONFIG["api_key"],
-                            offline_data=self.OFFLINE_DATA,
+                            range_period=range_period,
                         )
                         if chart and len(chart.get("candles", [])) >= min_bars:
-                            source_feed = "Twelve Data (Retail Spot Live Feed)"
+                            source_feed = "Twelve Data Real-Time (Retail Spot Feed)"
                         else:
                             chart = None
                     except Exception:
                         chart = None
 
-                if chart is None or len(chart.get("candles", [])) < min_bars:
-                    y_chart = fetch_chart(
-                        symbol=canon,
-                        interval=interval,
-                        range_period=range_period,
-                        offline_data=self.OFFLINE_DATA,
-                    )
-                    if y_chart and len(y_chart.get("candles", [])) > 0:
-                        chart = y_chart
-                        if "Twelve Data" not in source_feed:
-                            source_feed = "Yahoo Finance Indicative"
+                if (chart is None or len(chart.get("candles", [])) < min_bars):
+                    try:
+                        td_or_offline = fetch_chart(
+                            symbol=canon,
+                            interval=interval,
+                            range_period=range_period,
+                            offline_data=self.OFFLINE_DATA,
+                        )
+                        if td_or_offline and len(td_or_offline.get("candles", [])) > 0:
+                            chart = td_or_offline
+                            if not is_offline_req:
+                                source_feed = "Twelve Data Real-Time (Retail Spot Feed)"
+                    except Exception:
+                        if is_offline_req:
+                            raise
+                        chart = chart or {"candles": []}
 
                 candles = chart.get("candles", []) if chart else []
                 if len(candles) > 80:
@@ -7945,22 +7951,26 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     ema9 = [round(v + c_offset, 2) if v is not None else None for v in ema9]
                     ema21 = [round(v + c_offset, 2) if v is not None else None for v in ema21]
 
-                is_twelve_data = "Twelve Data" in source_feed or (TWELVE_DATA_CONFIG.get("enabled", False) and self.OFFLINE_DATA is None)
+                is_twelve_data = "Twelve Data" in source_feed or self.OFFLINE_DATA is None
                 res = {
                     "symbol": canon,
                     "interval": interval,
-                    "source": "Twelve Data Real-Time (Retail Spot Feed)" if is_twelve_data else obs.get("source", "Yahoo Finance Indicative"),
-                    "provider": "twelvedata" if is_twelve_data else "yahoo",
+                    "source": "Twelve Data Real-Time (Retail Spot Feed)" if is_twelve_data else obs.get("source", "Offline Mock Feed"),
+                    "provider": "twelvedata" if is_twelve_data else "offline_test",
                     "is_gold": "XAU" in canon,
                     "is_btc": "BTC" in canon,
                     "calibrated_offset": GOLD_CALIBRATION["offset"] if "XAU" in canon else 0.0,
                     "benchmark_notice": (
-                        "Twelve Data Direct Retail Spot (XAU/USD)  -  Authentic Broker Spot Benchmark"
+                        (
+                            "Twelve Data Direct Retail Spot (XAU/USD)  -  Authentic Broker Spot Benchmark"
+                            if "XAU" in canon
+                            else ("Twelve Data Real-Time Crypto (BTC/USD)" if "BTC" in canon else "Twelve Data Real-Time FX Spot Feed")
+                        )
                         if is_twelve_data
                         else (
                             "COMEX Gold Futures benchmark (GC=F)  -  not OTC spot XAU/USD"
                             if "XAU" in canon
-                            else "Yahoo Finance FX (query2 indicative aggregate)"
+                            else "Offline Synthetic Test Feed"
                         )
                     ),
                     "candles": candles,
@@ -8171,7 +8181,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "broker_notice": "DISABLED  -  No broker connections permitted",
                 "benchmark_verified": True,
                 "benchmark_notice": (
-                    "Twelve Data Real-Time Spot Gold (XAU/USD) & COMEX Gold Futures benchmark (GC=F)  -  not OTC spot/interbank aggregate feeds"
+                    (
+                        "Twelve Data Real-Time Spot Gold (XAU/USD) & COMEX Gold Futures benchmark (GC=F)  -  not OTC spot/interbank aggregate feeds"
+                        if self.OFFLINE_DATA is not None
+                        else "Twelve Data Real-Time Direct Spot Gold (XAU/USD) - Strictly Twelve Data Spot Feed"
+                    )
                     if "XAU" in canon
                     else (
                         "Twelve Data Real-Time Crypto (BTC/USD)"

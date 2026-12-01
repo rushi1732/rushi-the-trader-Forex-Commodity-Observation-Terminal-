@@ -347,7 +347,7 @@ def format_scan_output(results: List[Dict[str, Any]]) -> str:
         "FOREX MARKET SCANNER (LONDON & NEW YORK SESSIONS)",
         "=" * 82,
         f"Time:        {now_et.strftime('%Y-%m-%d %H:%M:%S ET')} (Active: {session_str})",
-        f"Granularity: 5-minute bars (Indicative Mid Rates from Yahoo Finance)",
+        f"Granularity: 5-minute bars (Twelve Data Real-Time Spot Feed)",
         f"Notice:      {INDICATIVE_DISCLAIMER}",
         "-" * 82,
         f"{'PAIR':<10} {'PRICE':<10} {'DIR':<9} {'ATR(14)':<9} {'RSI(14)':<9} {'PRIMARY SETUP':<30}",

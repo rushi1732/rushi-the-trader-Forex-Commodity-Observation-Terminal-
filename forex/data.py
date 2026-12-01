@@ -113,9 +113,9 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
     canon = normalize_symbol(symbol)
     now_t = time.time()
     
-    # Check fresh in-memory quote cache (15s validity to prevent 429 rate limit)
+    # Check fresh in-memory quote cache (30s validity to conserve Twelve Data daily credits)
     cached = _TD_QUOTE_CACHE.get(canon)
-    if cached and (now_t - cached[0] < 15):
+    if cached and (now_t - cached[0] < 30):
         return dict(cached[1])
 
     if not api_key:
@@ -165,6 +165,36 @@ def fetch_twelve_data_quote(symbol: str, api_key: str = "", timeout: int = 4) ->
 
 
 FALLBACK_CHART_CACHE_DIR = os.path.join(os.path.dirname(__file__), "state", "chart_cache")
+TD_CHART_CACHE_DIR = os.path.join(os.path.dirname(__file__), "state", "td_chart_cache")
+TMP_TD_CHART_CACHE_DIR = "/tmp/forex_td_chart_cache"
+
+
+def _load_td_disk_cache(canon: str, interval: str) -> Optional[Dict[str, Any]]:
+    clean_sym = canon.replace("/", "_")
+    for base_dir in (TD_CHART_CACHE_DIR, TMP_TD_CHART_CACHE_DIR):
+        try:
+            fp = os.path.join(base_dir, f"{clean_sym}_{interval}.json")
+            if os.path.exists(fp):
+                with open(fp, "r", encoding="utf-8") as fh:
+                    cached_data = json.load(fh)
+                if cached_data.get("provider") == "twelvedata" and cached_data.get("candles") and len(cached_data["candles"]) >= 15:
+                    return cached_data
+        except Exception:
+            pass
+    return None
+
+
+def _save_td_disk_cache(canon: str, interval: str, chart: Dict[str, Any]) -> None:
+    clean_sym = canon.replace("/", "_")
+    for base_dir in (TD_CHART_CACHE_DIR, TMP_TD_CHART_CACHE_DIR):
+        try:
+            os.makedirs(base_dir, exist_ok=True)
+            fp = os.path.join(base_dir, f"{clean_sym}_{interval}.json")
+            with open(fp, "w", encoding="utf-8") as fh:
+                json.dump(chart, fh)
+            return
+        except Exception:
+            continue
 
 
 def fetch_chart(
@@ -210,101 +240,32 @@ def fetch_chart(
                 with open(cache_path, "r", encoding="utf-8") as fh:
                     return parse_yahoo_chart(json.load(fh), canon)
 
-    # 3b. Real-Time Twelve Data Feed (if enabled in twelvedata_config.json)
-    if offline_data is None and offline_file is None:
-        cfg = load_twelve_data_config()
-        if cfg.get("enabled") and cfg.get("api_key"):
-            try:
-                td_chart = fetch_twelve_data_chart(
-                    symbol=canon,
-                    interval=interval,
-                    api_key=cfg["api_key"],
-                )
-                if td_chart and td_chart.get("candles_count", 0) >= 30:
-                    return td_chart
-            except Exception:
-                pass
-
-    # 4. Live network fetch with query2 -> query1 fallback & retry
-    endpoints = [
-        f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}?range={range_period}&interval={interval}",
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range={range_period}&interval={interval}",
-    ]
-
-    last_err = None
-    raw_text = None
-
-    for url in endpoints:
-        for attempt in range(2):
-            try:
-                raw_text = http_get(url)
-                break
-            except urllib.error.HTTPError as e:
-                last_err = e
-                if e.code == 429:
-                    time.sleep(2.0)
-                    continue
-                break
-            except Exception as e:
-                last_err = e
-                break
-        if raw_text:
-            break
-
-    if not raw_text:
-        # Lifetime Fallback: Check persistent disk cache before failing
+    # 3b. Real-Time Twelve Data Feed ONLY (Yahoo Finance live backup permanently removed)
+    cfg = load_twelve_data_config()
+    api_key = cfg.get("api_key", "")
+    if cfg.get("enabled", True) and api_key:
         try:
-            clean_sym = canon.replace("/", "_")
-            fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
-            if os.path.exists(fallback_file):
-                with open(fallback_file, "r", encoding="utf-8") as fh:
-                    cached_data = json.load(fh)
-                if cached_data.get("candles") and len(cached_data["candles"]) >= 15:
-                    return cached_data
-        except Exception:
-            pass
-        raise RuntimeError(f"Could not fetch chart for {canon} ({ticker}): {last_err}")
+            td_chart = fetch_twelve_data_chart(
+                symbol=canon,
+                interval=interval,
+                api_key=api_key,
+                range_period=range_period,
+            )
+            if td_chart and td_chart.get("candles_count", 0) >= 15:
+                return td_chart
+        except Exception as td_err:
+            # Resilience fallback: ONLY use previously cached Twelve Data candles for this pair
+            td_cached = _load_td_disk_cache(canon, interval)
+            if td_cached is not None:
+                return td_cached
+            raise RuntimeError(f"Twelve Data feed unavailable for {canon} (Yahoo Finance backup disabled): {td_err}")
 
-    parsed_raw = json.loads(raw_text)
+    # Check Twelve Data disk fallback cache if no valid live response was returned
+    td_cached = _load_td_disk_cache(canon, interval)
+    if td_cached is not None:
+        return td_cached
 
-    # Cache write
-    if cache_path:
-        try:
-            with open(cache_path, "w", encoding="utf-8") as fh:
-                json.dump(parsed_raw, fh)
-        except OSError:
-            pass
-
-    res_chart = parse_yahoo_chart(parsed_raw, canon)
-
-    # Auto-resilience cascade: If fewer than 35 candles were returned for an intraday interval,
-    # auto-expand to 5d range so HTF and EMA depth are always fully populated.
-    if offline_data is None and offline_file is None:
-        if res_chart.get("candles_count", 0) < 35 and range_period in ("1d", "2d"):
-            try:
-                expanded_chart = fetch_chart(
-                    symbol=symbol,
-                    interval=interval,
-                    range_period="5d",
-                    cache_dir=cache_dir,
-                )
-                if expanded_chart.get("candles_count", 0) > res_chart.get("candles_count", 0):
-                    res_chart = expanded_chart
-            except Exception:
-                pass
-
-        # Write to persistent fallback cache for lifetime resilience
-        if res_chart.get("candles_count", 0) >= 20:
-            try:
-                os.makedirs(FALLBACK_CHART_CACHE_DIR, exist_ok=True)
-                clean_sym = canon.replace("/", "_")
-                fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
-                with open(fallback_file, "w", encoding="utf-8") as fh:
-                    json.dump(res_chart, fh)
-            except Exception:
-                pass
-
-    return res_chart
+    raise RuntimeError(f"Twelve Data chart feed unavailable for {canon}. Yahoo Finance fallback has been removed.")
 
 
 def parse_yahoo_chart(data: Dict[str, Any], symbol: str) -> Dict[str, Any]:
@@ -388,7 +349,7 @@ def parse_twelve_data_chart(data: Dict[str, Any], symbol: str, interval: str = "
 
     candles: List[Dict[str, Any]] = []
     canon = normalize_symbol(symbol)
-    decimals = 2 if "XAU" in canon else 5
+    decimals = 2 if ("XAU" in canon or "BTC" in canon or "JPY" in canon) else 5
 
     # Twelve Data returns newest first; reverse to chronological order
     for v in reversed(values):
@@ -424,13 +385,14 @@ def parse_twelve_data_chart(data: Dict[str, Any], symbol: str, interval: str = "
     meta = data.get("meta", {})
     return {
         "symbol": canon_norm,
-        "source": "Twelve Data (Retail Spot Broker Feed)",
+        "provider": "twelvedata",
+        "source": "Twelve Data Real-Time (Retail Spot Feed)",
         "currency": meta.get("currency_quote", "USD"),
         "granularity": interval,
         "candles_count": len(candles_clean),
         "latest_price": latest_close,
         "price_type": "SPOT_RETAIL_MID",
-        "disclaimer": "Twelve Data API Spot Feed  -  Real-time Spot Forex/Gold Rates",
+        "disclaimer": "Twelve Data API Spot Feed  -  Real-time Spot Forex/Gold/Crypto Rates",
         "candles": candles_clean,
         "data_quality": data_quality,
     }
@@ -540,6 +502,7 @@ def fetch_twelve_data_chart(
     interval: str = "5m",
     api_key: str = "",
     offline_data: Optional[Dict[str, Any]] = None,
+    range_period: str = "5d",
 ) -> Dict[str, Any]:
     """Fetch spot candles from Twelve Data API with in-memory & disk caching."""
     canon = normalize_symbol(symbol)
@@ -552,10 +515,12 @@ def fetch_twelve_data_chart(
                 return parse_twelve_data_chart(sub, canon, interval)
             raise KeyError(f"No offline Twelve Data format found for {canon}")
 
-    cache_key = f"{canon}_{interval}"
+    outputsize = 200 if str(range_period).lower() in ("1mo", "60d") else 80
+    cache_key = f"{canon}_{interval}_{outputsize}"
     now_t = time.time()
     cached = _TD_CHART_CACHE.get(cache_key)
-    if cached and (now_t - cached[0] < 90):
+    ttl_sec = 240 if interval in ("1m", "5m", "1min", "5min") else 480
+    if cached and (now_t - cached[0] < ttl_sec):
         return dict(cached[1])
 
     if not api_key:
@@ -580,21 +545,28 @@ def fetch_twelve_data_chart(
     elif interval in ("1d", "1day"):
         td_interval = "1day"
 
-    url = f"https://api.twelvedata.com/time_series?symbol={canon}&interval={td_interval}&outputsize=80&apikey={api_key}"
+    url = f"https://api.twelvedata.com/time_series?symbol={canon}&interval={td_interval}&outputsize={outputsize}&apikey={api_key}"
     try:
         raw_text = http_get(url)
         data = json.loads(raw_text)
         chart = parse_twelve_data_chart(data, canon, interval)
-        if chart.get("candles_count", 0) >= 30:
+        if chart.get("candles_count", 0) >= 20:
             _TD_CHART_CACHE[cache_key] = (now_t, chart)
+            _save_td_disk_cache(canon, interval, chart)
             return chart
     except Exception:
-        # On 429 or network error, return cached chart if available
+        # On 429 or network error, return cached Twelve Data chart if available
         if cached:
             return dict(cached[1])
+        td_disk = _load_td_disk_cache(canon, interval)
+        if td_disk is not None:
+            return td_disk
         raise
     if cached:
         return dict(cached[1])
+    td_disk = _load_td_disk_cache(canon, interval)
+    if td_disk is not None:
+        return td_disk
     return parse_twelve_data_chart(data, canon, interval)
 
 
