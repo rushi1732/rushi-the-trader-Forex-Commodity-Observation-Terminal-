@@ -388,7 +388,7 @@ def parse_twelve_data_chart(data: Dict[str, Any], symbol: str, interval: str = "
 
     candles: List[Dict[str, Any]] = []
     canon = normalize_symbol(symbol)
-    decimals = 2 if "XAU" in canon else 5
+    decimals = 2 if ("XAU" in canon or "BTC" in canon or "JPY" in canon) else 5
 
     # Twelve Data returns newest first; reverse to chronological order
     for v in reversed(values):
@@ -553,9 +553,10 @@ def fetch_twelve_data_chart(
             raise KeyError(f"No offline Twelve Data format found for {canon}")
 
     cache_key = f"{canon}_{interval}"
+    cache_ttl = 150 if interval in ("1m", "1min", "5m", "5min") else 300
     now_t = time.time()
     cached = _TD_CHART_CACHE.get(cache_key)
-    if cached and (now_t - cached[0] < 90):
+    if cached and (now_t - cached[0] < cache_ttl):
         return dict(cached[1])
 
     if not api_key:
@@ -580,7 +581,7 @@ def fetch_twelve_data_chart(
     elif interval in ("1d", "1day"):
         td_interval = "1day"
 
-    url = f"https://api.twelvedata.com/time_series?symbol={canon}&interval={td_interval}&outputsize=80&apikey={api_key}"
+    url = f"https://api.twelvedata.com/time_series?symbol={canon}&interval={td_interval}&outputsize=300&timezone=UTC&apikey={api_key}"
     try:
         raw_text = http_get(url)
         data = json.loads(raw_text)

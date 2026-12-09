@@ -672,7 +672,7 @@ class SignalStateManager:
             if "XAU" in canon:
                 min_safe_dist = 4.00
             elif "BTC" in canon:
-                min_safe_dist = max(650.0, current_price * 0.0085)
+                min_safe_dist = max(650.0, current_price * 0.0085) if current_price >= 65000.0 else max(150.0, current_price * 0.0055)
             elif "JPY" in canon:
                 min_safe_dist = 0.20
             else:

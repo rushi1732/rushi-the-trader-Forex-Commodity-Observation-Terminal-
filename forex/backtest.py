@@ -184,19 +184,21 @@ def _simulate_institutional_replay(
     n_candles = len(candles)
     i = max(25, start_idx)
     span = max(1, n_candles - 1 - i)
-    eval_step = 1 if span <= 160 else max(2, span // 110)
+    eval_step = 1 if span <= 320 else max(2, span // 140)
 
     while i < n_candles - 1:
-        win_start = max(0, i + 1 - 180)
+        win_start = max(0, i + 1 - 220)
         sub = candles[win_start : i + 1]
         c_bar = candles[i]
         c_close = c_bar["close"]
         c_ts = c_bar.get("timestamp") or c_bar.get("datetime_utc", "N/A")
+        bar_dt = datetime.fromtimestamp(float(c_ts), tz=timezone.utc) if isinstance(c_ts, (int, float)) and c_ts > 0 else None
 
         sig = evaluate_confluence_signal(
             symbol=canon,
             candles=sub,
             interval=interval,
+            now_dt=bar_dt,
             live_price=c_close,
             live_spread_pips=spread_pips,
             offline_data={"dummy": True},
@@ -240,7 +242,7 @@ def _simulate_institutional_replay(
         exit_time = c_ts
         trade_pnl_usd = 0.0
 
-        for j in range(i + 1, min(i + 40, n_candles)):
+        for j in range(i + 1, min(i + 65, n_candles)):
             f_c = candles[j]
             f_h = f_c["high"]
             f_l = f_c["low"]
@@ -515,7 +517,7 @@ def run_backtest(
             exit_time = c_time
             trade_pnl_usd = 0.0
 
-            for j in range(i + 1, min(i + 40, n_candles)):
+            for j in range(i + 1, min(i + 65, n_candles)):
                 f_candle = candles[j]
                 f_high = f_candle["high"]
                 f_low = f_candle["low"]

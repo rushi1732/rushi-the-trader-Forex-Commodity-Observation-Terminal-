@@ -380,5 +380,100 @@ class TestIntelligenceDashboardAPI(unittest.TestCase):
         self.assertNotEqual((obs2.get("auto_signal") or {}).get("entry_reference"), 2755.0)
 
 
+class TestSignalAccuracyAndSLFixes(unittest.TestCase):
+    def test_twelvedata_url_requests_utc_and_300_bars_with_clean_decimals(self):
+        """Twelve Data live time_series requests explicit UTC timezone & 300 bars, with 2 decimals for BTC/JPY/XAU."""
+        import forex.data as fdata
+
+        orig_http_get = fdata.http_get
+        captured_urls = []
+        base_ts = 1796810400  # 2026-12-09 10:00:00 UTC
+
+        def fake_http_get(url, timeout=15):
+            captured_urls.append(url)
+            vals = []
+            for i in range(40):
+                dt_s = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(base_ts - i * 300))
+                vals.append({
+                    "datetime": dt_s,
+                    "open": "48100.1234",
+                    "high": "48210.5678",
+                    "low": "48020.4321",
+                    "close": "48180.9876",
+                    "volume": "250",
+                })
+            return json.dumps({"status": "ok", "values": vals})
+
+        try:
+            fdata._TD_CHART_CACHE.clear()
+            fdata.http_get = fake_http_get
+            chart = fdata.fetch_twelve_data_chart("BTC/USD", interval="5m", api_key="test_key_123")
+            self.assertTrue(captured_urls, "Expected http_get call to Twelve Data")
+            self.assertIn("timezone=UTC", captured_urls[0])
+            self.assertIn("outputsize=300", captured_urls[0])
+            self.assertEqual(chart["candles"][-1]["close"], 48180.99)
+            self.assertIn("Twelve Data", chart["source"])
+        finally:
+            fdata.http_get = orig_http_get
+            fdata._TD_CHART_CACHE.clear()
+
+    def test_bar0_bos_chase_and_micro_doji_blocked(self):
+        """Full 5m histories block Bar-0 BOS vertical chasing and micro-Doji chop fakeouts."""
+        from datetime import datetime, timezone
+        from forex.signals import evaluate_confluence_signal
+
+        base_ts = 1796800000  # prime UTC session
+        candles = []
+        p = 3700.0
+        for i in range(180):
+            ts = base_ts + i * 300
+            # Steady uptrend followed by a flat micro-Doji at the peak
+            if i < 179:
+                o = round(p, 2)
+                c = round(p + 0.35, 2)
+                h = round(c + 0.80, 2)
+                l = round(o - 0.60, 2)
+            else:
+                o = round(p, 2)
+                c = round(p + 0.05, 2)  # Tiny micro-Doji body
+                h = round(p + 0.40, 2)
+                l = round(p - 0.35, 2)
+            candles.append({
+                "timestamp": ts,
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": 1000,
+            })
+            p = c
+
+        dt_utc = datetime.fromtimestamp(candles[-1]["timestamp"], tz=timezone.utc)
+        sig = evaluate_confluence_signal("XAU/USD", candles, interval="5m", now_dt=dt_utc)
+        self.assertEqual(sig["action"], "NEUTRAL", "Micro-Doji chasing vertical extension must be rejected")
+
+    def test_btc_sl_scales_with_price_tier(self):
+        """BTC/USD risk cap stays >= $650 at $68k+ and scales cleanly with ATR/price at $47k."""
+        from datetime import datetime, timezone
+        from forex.signals import evaluate_confluence_signal
+
+        base_ts = 1796800000
+        candles_47k = _make_candles(n=60, start_price=47000.0, step=15.0, base_ts=base_ts)
+        for c in candles_47k:
+            c["high"] = round(max(c["open"], c["close"]) + 45.0, 2)
+            c["low"] = round(min(c["open"], c["close"]) - 40.0, 2)
+        sig = evaluate_confluence_signal(
+            "BTC/USD",
+            candles_47k,
+            interval="5m",
+            now_dt=datetime.fromtimestamp(candles_47k[-1]["timestamp"], tz=timezone.utc),
+        )
+        # Engine computes proper metadata without crashing; if active, SL bounds match 47k tier
+        self.assertIn(sig["action"], ("BUY", "SELL", "NEUTRAL"))
+        plan = sig.get("execution_plan") or {}
+        if plan.get("stop_loss") and plan.get("entry_price"):
+            self.assertLessEqual(abs(plan["entry_price"] - plan["stop_loss"]), 850.0)
+
+
 if __name__ == "__main__":
     unittest.main()

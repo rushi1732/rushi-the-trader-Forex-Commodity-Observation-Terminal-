@@ -109,15 +109,31 @@ def detect_liquidity_sweeps(
     if key_levels:
         levels_to_test.extend(key_levels)
 
-    # Derive local high/low levels
-    for i in range(start_idx - 5, n - 2):
-        if i >= 2 and i < n - 2:
-            # Local high
-            if candles[i]["high"] > candles[i-1]["high"] and candles[i]["high"] > candles[i+1]["high"]:
-                levels_to_test.append({"type": "BSL", "price": candles[i]["high"], "index": i})
-            # Local low
-            if candles[i]["low"] < candles[i-1]["low"] and candles[i]["low"] < candles[i+1]["low"]:
-                levels_to_test.append({"type": "SSL", "price": candles[i]["low"], "index": i})
+    # Derive local high/low levels (3-bar fractal wings on >= 50-bar history to filter 1-bar micro-noise)
+    wing = 3 if (n >= 50 and not key_levels) else 1
+    for i in range(max(wing, start_idx - 5), n - wing):
+        if wing == 3:
+            is_hi = all(candles[i]["high"] > candles[i - w]["high"] and candles[i]["high"] > candles[i + w]["high"] for w in (1, 2, 3))
+            is_lo = all(candles[i]["low"] < candles[i - w]["low"] and candles[i]["low"] < candles[i + w]["low"] for w in (1, 2, 3))
+        else:
+            is_hi = candles[i]["high"] > candles[i - 1]["high"] and candles[i]["high"] > candles[i + 1]["high"]
+            is_lo = candles[i]["low"] < candles[i - 1]["low"] and candles[i]["low"] < candles[i + 1]["low"]
+        if is_hi:
+            levels_to_test.append({"type": "BSL", "price": candles[i]["high"], "index": i})
+        if is_lo:
+            levels_to_test.append({"type": "SSL", "price": candles[i]["low"], "index": i})
+
+    # Instrument-aware minimum sweep depth when scanning full market structure
+    canon_sym = symbol.upper() if symbol else ""
+    if key_levels or n < 50:
+        min_sweep_pips = 0.5
+    elif "BTC" in canon_sym:
+        min_sweep_pips = 25.0
+    elif "XAU" in canon_sym or "JPY" in canon_sym:
+        min_sweep_pips = 2.0
+    else:
+        min_sweep_pips = 1.5
+    min_sep = 2 if (n >= 50 and not key_levels) else 1
 
     # Test recent candles (last 10 candles) for sweep patterns
     test_range = range(max(start_idx, n - 10), n)
@@ -136,13 +152,13 @@ def detect_liquidity_sweeps(
         lower_wick_ratio = (min(c_open, c_close) - c_low) / c_rng
 
         for lvl in levels_to_test:
-            if lvl["type"] in ("BSL", "EQH", "HIGH", "PDH") and lvl["index"] < i - 1:
+            if lvl["type"] in ("BSL", "EQH", "HIGH", "PDH") and lvl["index"] < i - min_sep:
                 ref_price = lvl["price"]
                 # Condition: High broke above reference, and candle RECLAIMED inside BELOW reference
                 if c_high > ref_price and c_close < ref_price:
                     sweep_pips = to_pips(symbol, c_high - ref_price)
                     reclaim_confirmed = (upper_wick_ratio >= 0.30) or (c_close < c_open)
-                    if sweep_pips >= 0.5:  # meaningful sweep
+                    if sweep_pips >= min_sweep_pips:  # meaningful sweep
                         sweeps.append({
                             "type": "BEARISH_BSL_SWEEP",
                             "sentiment": "BEARISH",
@@ -157,13 +173,13 @@ def detect_liquidity_sweeps(
                         })
 
             # Check SSL Sweeps (Bullish Turtle Soup)
-            if lvl["type"] in ("SSL", "EQL", "LOW", "PDL") and lvl["index"] < i - 1:
+            if lvl["type"] in ("SSL", "EQL", "LOW", "PDL") and lvl["index"] < i - min_sep:
                 ref_price = lvl["price"]
                 # Condition: Low broke below reference, and candle RECLAIMED inside ABOVE reference
                 if c_low < ref_price and c_close > ref_price:
                     sweep_pips = to_pips(symbol, ref_price - c_low)
                     reclaim_confirmed = (lower_wick_ratio >= 0.30) or (c_close > c_open)
-                    if sweep_pips >= 0.5:
+                    if sweep_pips >= min_sweep_pips:
                         sweeps.append({
                             "type": "BULLISH_SSL_SWEEP",
                             "sentiment": "BULLISH",

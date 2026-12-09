@@ -183,6 +183,12 @@ def detect_order_blocks(
     start_idx = max(0, n - lookback_bars)
     current_price = candles[-1]["close"] if candles else 0.0
 
+    # Baseline 14-bar ATR reference for institutional displacement validation
+    recent_ranges = [abs(c["high"] - c["low"]) for c in candles[-14:]] if candles else []
+    atr_ref = (sum(recent_ranges) / len(recent_ranges)) if recent_ranges else 1e-4
+    if atr_ref <= 0:
+        atr_ref = 1e-4
+
     order_blocks = []
 
     for i in range(start_idx, n - 3):
@@ -224,6 +230,8 @@ def detect_order_blocks(
                     "mitigated": mitigated,
                     "tapped": tapped,
                     "active": not mitigated,
+                    "impulse_atr_ratio": round(disp_up / atr_ref, 2),
+                    "has_displacement": disp_up >= atr_ref * 0.90,
                 })
 
         # Bearish Order Block candidate:
@@ -255,6 +263,8 @@ def detect_order_blocks(
                     "mitigated": mitigated,
                     "tapped": tapped,
                     "active": not mitigated,
+                    "impulse_atr_ratio": round(disp_down / atr_ref, 2),
+                    "has_displacement": disp_down >= atr_ref * 0.90,
                 })
 
     active_bullish = [ob for ob in order_blocks if ob["type"] == "BULLISH_OB" and ob["active"]]
@@ -272,12 +282,17 @@ def detect_order_blocks(
     if bearish_above:
         nearest_supply = min(bearish_above, key=lambda ob: ob["bottom"])
 
-    # Check if price is currently inside an active OB
-    inside_ob = None
-    for ob in (active_bullish + active_bearish):
-        if ob["bottom"] <= current_price <= ob["top"]:
-            inside_ob = ob
-            break
+    # Check freshest active OBs per side so an older zone does not shadow a new active OB
+    inside_bullish_ob = next(
+        (ob for ob in reversed(active_bullish) if ob["bottom"] <= current_price <= ob["top"]),
+        None,
+    )
+    inside_bearish_ob = next(
+        (ob for ob in reversed(active_bearish) if ob["bottom"] <= current_price <= ob["top"]),
+        None,
+    )
+    inside_candidates = [ob for ob in (inside_bullish_ob, inside_bearish_ob) if ob is not None]
+    inside_ob = max(inside_candidates, key=lambda ob: ob["index"]) if inside_candidates else None
 
     return {
         "all_order_blocks": order_blocks[-8:],
@@ -286,6 +301,8 @@ def detect_order_blocks(
         "nearest_demand": nearest_demand,
         "nearest_supply": nearest_supply,
         "inside_order_block": inside_ob,
+        "inside_bullish_ob": inside_bullish_ob,
+        "inside_bearish_ob": inside_bearish_ob,
     }
 
 
