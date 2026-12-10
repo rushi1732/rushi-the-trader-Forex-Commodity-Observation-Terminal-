@@ -221,6 +221,15 @@ def fetch_chart(
                     api_key=cfg["api_key"],
                 )
                 if td_chart and td_chart.get("candles_count", 0) >= 30:
+                    if td_chart.get("candles_count", 0) >= 180:
+                        try:
+                            os.makedirs(FALLBACK_CHART_CACHE_DIR, exist_ok=True)
+                            clean_sym = canon.replace("/", "_")
+                            fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
+                            with open(fallback_file, "w", encoding="utf-8") as fh:
+                                json.dump(td_chart, fh)
+                        except Exception:
+                            pass
                     return td_chart
             except Exception:
                 pass
@@ -293,14 +302,24 @@ def fetch_chart(
             except Exception:
                 pass
 
-        # Write to persistent fallback cache for lifetime resilience
+        # Write to persistent fallback cache for lifetime resilience (never shrink a >=180-bar cache down to <180 bars)
         if res_chart.get("candles_count", 0) >= 20:
             try:
                 os.makedirs(FALLBACK_CHART_CACHE_DIR, exist_ok=True)
                 clean_sym = canon.replace("/", "_")
                 fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
-                with open(fallback_file, "w", encoding="utf-8") as fh:
-                    json.dump(res_chart, fh)
+                allow_write = True
+                if res_chart.get("candles_count", 0) < 180 and os.path.exists(fallback_file):
+                    try:
+                        with open(fallback_file, "r", encoding="utf-8") as efh:
+                            existing = json.load(efh)
+                        if len(existing.get("candles", [])) >= 180:
+                            allow_write = False
+                    except Exception:
+                        pass
+                if allow_write:
+                    with open(fallback_file, "w", encoding="utf-8") as fh:
+                        json.dump(res_chart, fh)
             except Exception:
                 pass
 

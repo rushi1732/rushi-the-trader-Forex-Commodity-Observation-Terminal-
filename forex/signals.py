@@ -98,9 +98,6 @@ def evaluate_confluence_signal(
         recent_ranges = [max(c["high"] - c["low"], 0.0001) for c in candles]
     avg_bar_range = sum(recent_ranges) / len(recent_ranges) if recent_ranges else (pip_size * 15)
 
-    # Institutional Volatility Buffer (1.05x ATR-14)
-    sl_buffer = avg_bar_range * 1.05
-
     # Asset-Specific Safe Risk Distance & User Constraints
     # XAU/USD (Gold): Strictly 100 to 150 pips ($10.00 to $15.00) - Never exceeds 150 pips
     # BTC/USD: at least $650 (650 pips) at $68,000+ price level; scales cleanly with price & ATR below $65k
@@ -111,6 +108,7 @@ def evaluate_confluence_signal(
         max_risk_dist = from_pips(canon, 150.0)  # $15.00 (150 pips)
         min_risk_pips = 100.0
         max_risk_pips = 150.0
+        sl_buffer = min(avg_bar_range * 0.85, max_risk_dist * 0.35)
     elif "BTC" in canon:
         if current_price >= 65000.0:
             min_risk_dist = max(650.0, current_price * 0.0085)
@@ -120,16 +118,19 @@ def evaluate_confluence_signal(
             max_risk_dist = max(min_risk_dist * 1.65, avg_bar_range * 5.5)
         min_risk_pips = to_pips(canon, min_risk_dist)
         max_risk_pips = to_pips(canon, max_risk_dist)
+        sl_buffer = min(avg_bar_range * 0.90, max_risk_dist * 0.40)
     elif "JPY" in canon:
         min_risk_pips = 22.0
         max_risk_pips = 45.0
         min_risk_dist = from_pips(canon, 22.0)
         max_risk_dist = from_pips(canon, 45.0)
+        sl_buffer = min(avg_bar_range * 0.85, max_risk_dist * 0.35)
     else:
         min_risk_pips = 16.0
         max_risk_pips = 35.0
         min_risk_dist = from_pips(canon, 16.0)
         max_risk_dist = from_pips(canon, 35.0)
+        sl_buffer = min(avg_bar_range * 0.85, max_risk_dist * 0.35)
 
     # Ensure 15m HTF candles are available (synthesizing from 5m if needed)
     if not candles_15m or len(candles_15m) < 10:
@@ -710,7 +711,7 @@ def evaluate_confluence_signal(
         if span60 < min_risk_dist * 1.45:
             market_quality_ok = False
             precision_rej_reasons.append("[RANGE COMPRESSION GUARD] 5h dealing range too tight for 2.0R expansion.")
-        if not is_btc and not in_prime_hours and not (is_gold and atr_pips >= 50.0):
+        if not is_btc and not in_prime_hours and not (is_gold and atr_pips >= 55.0):
             market_quality_ok = False
             precision_rej_reasons.append("[SESSION GUARD] Outside prime London/NY liquidity window without expansion momentum.")
         if regime_data.get("atr_baseline_ratio", 1.0) <= 0.48:
@@ -806,13 +807,15 @@ def evaluate_confluence_signal(
                 if e50_15 is not None:
                     has_htf_ema_depth = True
                     sep15 = e21_15 - e50_15
-                    if sep15 >= avg_bar_range * 1.35 and current_price > e50_15:
+                    if sep15 >= avg_bar_range * 1.25 and current_price > e50_15:
                         strong_15m_up = True
-                    elif -sep15 >= avg_bar_range * 1.35 and current_price < e50_15:
+                    elif -sep15 >= avg_bar_range * 1.25 and current_price < e50_15:
                         strong_15m_down = True
-                    if sep15 >= avg_bar_range * 0.45 and current_price > e50_15:
+                    early_shift_up = bool(fast_15m_up and ema9 and ema21 and ema50 and (ema9 > ema21 > ema50) and current_price > e21_15 and sep15 >= -avg_bar_range * 0.45)
+                    early_shift_down = bool(fast_15m_down and ema9 and ema21 and ema50 and (ema9 < ema21 < ema50) and current_price < e21_15 and -sep15 >= -avg_bar_range * 0.45)
+                    if ((sep15 >= avg_bar_range * 0.40 or (fast_15m_up and e9_15 > e50_15 and (e9_15 - e21_15) >= avg_bar_range * 0.35)) and current_price > e50_15) or early_shift_up:
                         mod_15m_up = True
-                    elif -sep15 >= avg_bar_range * 0.45 and current_price < e50_15:
+                    elif ((-sep15 >= avg_bar_range * 0.40 or (fast_15m_down and e9_15 < e50_15 and (e21_15 - e9_15) >= avg_bar_range * 0.35)) and current_price < e50_15) or early_shift_down:
                         mod_15m_down = True
                 elif ema50 is not None:
                     has_htf_ema_depth = True
@@ -851,6 +854,7 @@ def evaluate_confluence_signal(
         zone_touch_low = min(c_last.get("low", current_price), c_prev_p.get("low", current_price))
         zone_touch_high = max(c_last.get("high", current_price), c_prev_p.get("high", current_price))
         ob_prox = max(60.0, current_price * 0.0008) if is_btc else avg_bar_range * 0.45
+        bounce_clear = max(120.0, current_price * 0.0018) if is_btc else avg_bar_range * 1.15
 
         def _ob_disp(ob: Dict[str, Any]) -> bool:
             if "has_displacement" in ob:
@@ -864,20 +868,20 @@ def evaluate_confluence_signal(
         p_bear_zones = []
         for fvg in reversed(all_fvgs):
             if fvg.get("type") == "BULLISH_FVG" and fvg.get("has_displacement"):
-                if zone_touch_low <= fvg["top"] and c_close >= fvg["bottom"] and (c_close - fvg["top"]) <= ob_prox:
+                if zone_touch_low <= fvg["top"] + ob_prox * 0.25 and c_close >= fvg["bottom"] and (c_close - fvg["top"]) <= bounce_clear:
                     p_bull_zones.append(("FVG", f"Bullish FVG ({fvg['bottom']} - {fvg['top']})", fvg["bottom"]))
                     break
         for fvg in reversed(all_fvgs):
             if fvg.get("type") == "BEARISH_FVG" and fvg.get("has_displacement"):
-                if zone_touch_high >= fvg["bottom"] and c_close <= fvg["top"] and (fvg["bottom"] - c_close) <= ob_prox:
+                if zone_touch_high >= fvg["bottom"] - ob_prox * 0.25 and c_close <= fvg["top"] and (fvg["bottom"] - c_close) <= bounce_clear:
                     p_bear_zones.append(("FVG", f"Bearish FVG ({fvg['bottom']} - {fvg['top']})", fvg["top"]))
                     break
         for ob in reversed(act_bull_obs):
-            if _ob_disp(ob) and zone_touch_low <= ob["top"] + ob_prox * 0.5 and c_close >= ob["bottom"] and (c_close - ob["top"]) <= ob_prox * 1.4:
+            if _ob_disp(ob) and zone_touch_low <= ob["top"] + ob_prox * 0.5 and c_close >= ob["bottom"] and (c_close - ob["top"]) <= bounce_clear:
                 p_bull_zones.append(("OB", f"Bullish Demand OB ({ob['bottom']} - {ob['top']})", ob["bottom"]))
                 break
         for ob in reversed(act_bear_obs):
-            if _ob_disp(ob) and zone_touch_high >= ob["bottom"] - ob_prox * 0.5 and c_close <= ob["top"] and (ob["bottom"] - c_close) <= ob_prox * 1.4:
+            if _ob_disp(ob) and zone_touch_high >= ob["bottom"] - ob_prox * 0.5 and c_close <= ob["top"] and (ob["bottom"] - c_close) <= bounce_clear:
                 p_bear_zones.append(("OB", f"Bearish Supply OB ({ob['bottom']} - {ob['top']})", ob["top"]))
                 break
 
@@ -932,8 +936,11 @@ def evaluate_confluence_signal(
 
         non_sweep_bull = [z for z in p_bull_zones if z[0] != "SWEEP"]
         non_sweep_bear = [z for z in p_bear_zones if z[0] != "SWEEP"]
-        bull_room_ok = True if strong_15m_up else (range_pos60 <= 0.65 and room_up_30 >= min_risk_dist * 0.85)
-        bear_room_ok = True if strong_15m_down else (range_pos60 >= 0.35 and room_down_30 >= min_risk_dist * 0.85)
+        bull_room_ok = (range_pos60 <= 0.85) if strong_15m_up else (range_pos60 <= 0.65 and room_up_30 >= min_risk_dist * 0.85)
+        bear_room_ok = (range_pos60 >= 0.15) if strong_15m_down else (range_pos60 >= 0.35 and room_down_30 >= min_risk_dist * 0.85)
+
+        bull_score_ok = (wb >= 38.0 or (wb >= 30.0 and ws == 0.0)) and (wb >= ws + 12.0)
+        bear_score_ok = (ws >= 38.0 or (ws >= 30.0 and wb == 0.0)) and (ws >= wb + 12.0)
 
         is_bull_pullback = bool(
             market_quality_ok
@@ -948,8 +955,7 @@ def evaluate_confluence_signal(
             and mtf_itf_dir != "BEARISH"
             and bull_room_ok
             and (not ema21 or (current_price - ema21) <= avg_bar_range * 1.9)
-            and wb >= 38.0
-            and wb >= ws + 12.0
+            and bull_score_ok
             and len(part_b["confirming"]) >= 3
         )
         is_bear_pullback = bool(
@@ -965,40 +971,42 @@ def evaluate_confluence_signal(
             and mtf_itf_dir != "BULLISH"
             and bear_room_ok
             and (not ema21 or (ema21 - current_price) <= avg_bar_range * 1.9)
-            and ws >= 38.0
-            and ws >= wb + 12.0
+            and bear_score_ok
             and len(part_s["confirming"]) >= 3
         )
 
+        strong_rev_disp_bull = body >= avg_bar_range * 0.75 and c_close > c_prev_p["high"]
+        strong_rev_disp_bear = (-body) >= avg_bar_range * 0.75 and c_close < c_prev_p["low"]
+
         is_bull_sweep_rev = bool(
             market_quality_ok
-            and (in_prime_hours or is_btc)
+            and (in_prime_hours or is_btc or (is_gold and atr_pips >= 55.0))
             and sig_ssl_sweep is not None
             and has_htf_ema_depth
             and bull_candle_ok
-            and range_pos60 <= 0.28
+            and range_pos60 <= 0.25
             and zone == "DISCOUNT"
             and not bull_blocked_ob
             and room_up_30 >= min_risk_dist * 0.85
             and room_up_60 >= min_risk_dist * 1.25
-            and wb >= 28.0
-            and not full_5m_down
-            and not strong_15m_down
+            and ((wb >= 25.0 and ws < 48.0) or (wb >= 20.0 and range_pos60 <= 0.18 and strong_rev_disp_bull))
+            and (not full_5m_down or strong_rev_disp_bull)
+            and (not strong_15m_down or (range_pos60 <= 0.16 and strong_rev_disp_bull))
         )
         is_bear_sweep_rev = bool(
             market_quality_ok
-            and (in_prime_hours or is_btc)
+            and (in_prime_hours or is_btc or (is_gold and atr_pips >= 55.0))
             and sig_bsl_sweep is not None
             and has_htf_ema_depth
             and bear_candle_ok
-            and range_pos60 >= 0.72
+            and range_pos60 >= 0.75
             and zone == "PREMIUM"
             and not bear_blocked_ob
             and room_down_30 >= min_risk_dist * 0.85
             and room_down_60 >= min_risk_dist * 1.25
-            and ws >= 28.0
-            and not full_5m_up
-            and not strong_15m_up
+            and ((ws >= 25.0 and wb < 56.0) or (ws >= 20.0 and range_pos60 >= 0.82 and strong_rev_disp_bear))
+            and (not full_5m_up or strong_rev_disp_bear)
+            and (not strong_15m_up or (range_pos60 >= 0.82 and strong_rev_disp_bear))
         )
 
         # Synchronize legacy entry zone arrays & confluence factors with verified setups
@@ -1147,15 +1155,15 @@ def evaluate_confluence_signal(
     if use_precision_engine and signal_side in ("BUY", "SELL"):
         if signal_side == "BUY":
             anchor_low = min(structural_low, selected_zone_anchor) if selected_zone_anchor else structural_low
-            raw_risk_chk = current_price - (anchor_low - sl_buffer)
+            anchor_dist_chk = current_price - anchor_low
         else:
             anchor_high = max(structural_high, selected_zone_anchor) if selected_zone_anchor else structural_high
-            raw_risk_chk = (anchor_high + sl_buffer) - current_price
-        if raw_risk_chk > max_risk_dist * 1.15:
+            anchor_dist_chk = anchor_high - current_price
+        if anchor_dist_chk > max_risk_dist * 1.15:
             signal_side = "NEUTRAL"
             confluence_score = min(confluence_score, 45)
             active_factors = [
-                f"[SL RISK GUARD] Setup rejected: structural invalidation ({to_pips(canon, raw_risk_chk):.1f}p) exceeds safe cap."
+                f"[SL RISK GUARD] Setup rejected: structural anchor distance ({to_pips(canon, anchor_dist_chk):.1f}p) exceeds safe cap."
             ] + active_factors
 
     if confluence_score >= 80:
