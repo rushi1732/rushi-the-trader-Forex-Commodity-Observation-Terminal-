@@ -474,6 +474,215 @@ class TestSignalAccuracyAndSLFixes(unittest.TestCase):
         if plan.get("stop_loss") and plan.get("entry_price"):
             self.assertLessEqual(abs(plan["entry_price"] - plan["stop_loss"]), 850.0)
 
+    def test_mtf_defers_partial_d1_to_h4_on_300_bar_feed(self):
+        """300 5m candles (~25h) only create 2-3 partial D1 UTC slices; HTF must follow H4 instead of canceling to NEUTRAL."""
+        from datetime import datetime, timezone
+        from forex.mtf import analyze_multi_timeframe
+
+        # Day 1 dips early (closing bearish on partial UTC day 1), Day 2 rallies strongly across H4/H1/M30/M15/M5
+        day1_end = int(datetime(2026, 12, 8, 23, 55, tzinfo=timezone.utc).timestamp())
+        start_ts = day1_end - 119 * 300
+        candles = []
+        p = 3810.0
+        for i in range(120):
+            # Partial UTC Day 1 (10h): drops from 3810 to 3770 (bearish D1 slice)
+            o = p
+            c = o - 0.33
+            candles.append({
+                "timestamp": start_ts + i * 300,
+                "open": round(o, 2),
+                "high": round(o + 0.4, 2),
+                "low": round(c - 0.4, 2),
+                "close": round(c, 2),
+                "volume": 900,
+            })
+            p = c
+        for i in range(120, 300):
+            # UTC Day 2 (15h): steady bullish trend on H4/H1/M30/M15/M5 from 3770 to 3815
+            o = p
+            c = o + 0.25
+            candles.append({
+                "timestamp": start_ts + i * 300,
+                "open": round(o, 2),
+                "high": round(c + 0.4, 2),
+                "low": round(o - 0.3, 2),
+                "close": round(c, 2),
+                "volume": 1000,
+            })
+            p = c
+
+        mtf = analyze_multi_timeframe(candles, "XAU/USD", base_interval="5m")
+        d1_bars = mtf["timeframes"]["D1"]["bars_available"]
+        h4_bias = mtf["timeframes"]["H4"]["bias"]
+        self.assertLess(d1_bars, 5)
+        self.assertEqual(h4_bias, "BULLISH")
+        self.assertEqual(mtf["htf_bias"], "BULLISH")
+
+    def test_gold_asian_morning_session_allowed_with_30pip_atr(self):
+        """Indian morning hours (03:00-07:00 UTC) must allow Gold setups with >=30p ATR while blocking <55p 01:30 UTC dead zone."""
+        from datetime import datetime, timezone
+        from forex.signals import evaluate_confluence_signal
+
+        base_ts = int(datetime(2026, 12, 10, 5, 15, tzinfo=timezone.utc).timestamp()) - 149 * 300
+        candles = _make_candles(n=150, start_price=3780.0, step=0.20, base_ts=base_ts)
+        for idx, c in enumerate(candles):
+            c["high"] = round(max(c["open"], c["close"]) + 2.2, 2)
+            c["low"] = round(min(c["open"], c["close"]) - 2.0, 2)
+
+        sig_morning = evaluate_confluence_signal(
+            "XAU/USD",
+            candles,
+            interval="5m",
+            now_dt=datetime(2026, 12, 10, 5, 15, tzinfo=timezone.utc),
+        )
+        morning_reasons = " | ".join(str(x) for x in sig_morning.get("why_rejected", []))
+        self.assertNotIn("[SESSION GUARD]", morning_reasons)
+
+        sig_deadzone = evaluate_confluence_signal(
+            "XAU/USD",
+            candles,
+            interval="5m",
+            now_dt=datetime(2026, 12, 10, 1, 30, tzinfo=timezone.utc),
+        )
+        deadzone_reasons = " | ".join(str(x) for x in sig_deadzone.get("why_rejected", []))
+        self.assertIn("[SESSION GUARD]", deadzone_reasons)
+
+    def test_observe_status_no_signal_on_low_score_and_session_guard(self):
+        """Weak 32% consolidation or [SESSION GUARD] must report NO SIGNAL, while clean score=60 retains WAITING FOR ENTRY ZONE."""
+        from datetime import datetime, timezone
+        from forex.observe import SignalStateManager
+
+        mgr = SignalStateManager()
+        now_et = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+        now_utc = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+        candles = _make_candles(n=40, start_price=3800.0, step=0.1)
+
+        res_low = mgr.process(
+            symbol="XAU/USD",
+            timeframe="5m",
+            is_open=True,
+            is_fresh=True,
+            now_et=now_et,
+            now_utc=now_utc,
+            current_price=3804.0,
+            candles=candles,
+            entry_signal={"status": "WAITING"},
+            confluence_signal={
+                "action": "NEUTRAL",
+                "bullish_score": 32,
+                "bearish_score": 25,
+                "confluence_score": 32,
+                "is_in_entry_zone": False,
+                "why_rejected": "[CONFLUENCE GUARD] Low alignment",
+            },
+        )
+        self.assertEqual(res_low["status_label"], "NO SIGNAL")
+
+        res_sess = mgr.process(
+            symbol="XAU/USD",
+            timeframe="5m",
+            is_open=True,
+            is_fresh=True,
+            now_et=now_et,
+            now_utc=now_utc,
+            current_price=3804.0,
+            candles=candles,
+            confluence_signal={
+                "action": "NEUTRAL",
+                "bullish_score": 60,
+                "bearish_score": 20,
+                "confluence_score": 60,
+                "is_in_entry_zone": True,
+                "why_rejected": "[SESSION GUARD] Outside prime London/NY liquidity window.",
+            },
+        )
+        self.assertEqual(res_sess["status_label"], "NO SIGNAL")
+
+        res_wait = mgr.process(
+            symbol="XAU/USD",
+            timeframe="5m",
+            is_open=True,
+            is_fresh=True,
+            now_et=now_et,
+            now_utc=now_utc,
+            current_price=3804.0,
+            candles=candles,
+            confluence_signal={
+                "action": "NEUTRAL",
+                "bullish_score": 60,
+                "bearish_score": 20,
+                "confluence_score": 60,
+                "is_in_entry_zone": False,
+                "why_rejected": "Price not yet at valid demand OB",
+            },
+        )
+        self.assertEqual(res_wait["status_label"], "WAITING FOR ENTRY ZONE")
+
+    def test_fetch_chart_prefers_fresh_twelvedata_disk_cache_on_error(self):
+        """On Twelve Data error (429/500), fetch_chart serves fresh (<4h) Twelve Data spot cache before Yahoo Futures GC=F."""
+        import json
+        import os
+        import tempfile
+        import time
+        import forex.data as fdata
+        import forex.dashboard as fdash
+
+        candles = _make_candles(n=200, start_price=3800.0, step=0.05)
+        cached_td = {
+            "symbol": "XAU/USD",
+            "source": "Twelve Data (Retail Spot Broker Feed)",
+            "currency": "USD",
+            "granularity": "5m",
+            "candles_count": len(candles),
+            "latest_price": candles[-1]["close"],
+            "price_type": "SPOT_RETAIL_MID",
+            "candles": candles,
+        }
+
+        orig_dir = fdata.FALLBACK_CHART_CACHE_DIR
+        orig_cfg = fdata.load_twelve_data_config
+        orig_http = fdata.http_get
+        orig_td_cache = dict(fdata._TD_CHART_CACHE)
+        called_yahoo = []
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = os.path.join(tmpdir, "XAU_USD_5m.json")
+            with open(cache_path, "w", encoding="utf-8") as fh:
+                json.dump(cached_td, fh)
+
+            def fake_http(url, timeout=12):
+                if "finance.yahoo.com" in url:
+                    called_yahoo.append(url)
+                raise RuntimeError("HTTP 500 error")
+
+            try:
+                fdata.FALLBACK_CHART_CACHE_DIR = tmpdir
+                fdata._TD_CHART_CACHE.clear()
+                fdata.load_twelve_data_config = lambda: {"enabled": True, "api_key": "live_dummy_key"}
+                fdata.http_get = fake_http
+
+                res = fdata.fetch_chart("XAU/USD", interval="5m")
+                self.assertEqual(res.get("source"), "Twelve Data (Retail Spot Broker Feed)")
+                self.assertEqual(res.get("latest_price"), candles[-1]["close"])
+                self.assertEqual(called_yahoo, [])
+
+                # Also verify UI parity & accurate non-entry-zone rejection handling
+                with open("index.html", encoding="utf-8") as rf:
+                    html_root = rf.read()
+                with open("public/index.html", encoding="utf-8") as pf:
+                    html_pub = pf.read()
+                self.assertEqual(html_root, html_pub)
+                self.assertEqual(html_root, fdash.HTML_TEMPLATE)
+                self.assertIn("[HTF TREND VETO]", html_root)
+                self.assertIn("[SESSION GUARD]", html_root)
+                self.assertIn("[CANDLE GUARD]", html_root)
+            finally:
+                fdata.FALLBACK_CHART_CACHE_DIR = orig_dir
+                fdata.load_twelve_data_config = orig_cfg
+                fdata.http_get = orig_http
+                fdata._TD_CHART_CACHE.clear()
+                fdata._TD_CHART_CACHE.update(orig_td_cache)
+
 
 if __name__ == "__main__":
     unittest.main()

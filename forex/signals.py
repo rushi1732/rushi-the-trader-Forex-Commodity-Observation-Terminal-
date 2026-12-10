@@ -701,6 +701,8 @@ def evaluate_confluence_signal(
         span60 = r_high60 - r_low60
         range_pos60 = (current_price - r_low60) / max(1e-6, span60)
         in_prime_hours = (7 <= now_utc.hour < 21)
+        in_asian_active = (3 <= now_utc.hour < 7)
+        sess_gold_ok = bool(is_gold and ((in_asian_active and atr_pips >= 30.0) or atr_pips >= 55.0))
 
         market_quality_ok = True
         if spread_or_vol_blocked:
@@ -711,7 +713,7 @@ def evaluate_confluence_signal(
         if span60 < min_risk_dist * 1.45:
             market_quality_ok = False
             precision_rej_reasons.append("[RANGE COMPRESSION GUARD] 5h dealing range too tight for 2.0R expansion.")
-        if not is_btc and not in_prime_hours and not (is_gold and atr_pips >= 55.0):
+        if not is_btc and not in_prime_hours and not sess_gold_ok:
             market_quality_ok = False
             precision_rej_reasons.append("[SESSION GUARD] Outside prime London/NY liquidity window without expansion momentum.")
         if regime_data.get("atr_baseline_ratio", 1.0) <= 0.48:
@@ -980,7 +982,7 @@ def evaluate_confluence_signal(
 
         is_bull_sweep_rev = bool(
             market_quality_ok
-            and (in_prime_hours or is_btc or (is_gold and atr_pips >= 55.0))
+            and (in_prime_hours or is_btc or sess_gold_ok)
             and sig_ssl_sweep is not None
             and has_htf_ema_depth
             and bull_candle_ok
@@ -995,7 +997,7 @@ def evaluate_confluence_signal(
         )
         is_bear_sweep_rev = bool(
             market_quality_ok
-            and (in_prime_hours or is_btc or (is_gold and atr_pips >= 55.0))
+            and (in_prime_hours or is_btc or sess_gold_ok)
             and sig_bsl_sweep is not None
             and has_htf_ema_depth
             and bear_candle_ok

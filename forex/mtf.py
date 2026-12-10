@@ -208,6 +208,15 @@ def analyze_multi_timeframe(
     if ev_d1["bars_available"] < 3 and ev_h4["bars_available"] < 3:
         htf_tier = _combine_tier_bias(ev_h1, ev_m15, "HTF_PROXY")
         htf_tier["is_proxy"] = True
+    elif ev_d1["bars_available"] < 5 and ev_h4["bars_available"] >= 3:
+        # On 300-bar 5m feeds (~25h), D1 only has 2-4 partial UTC-day slices; defer HTF verdict to H4
+        htf_tier = {
+            "bias": ev_h4["bias"],
+            "confidence": ev_h4["confidence"],
+            "agreement": True,
+            "primary_source": "H4",
+            "is_proxy": False,
+        }
     else:
         htf_tier["is_proxy"] = False
 

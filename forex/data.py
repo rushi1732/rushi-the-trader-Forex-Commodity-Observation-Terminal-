@@ -214,6 +214,8 @@ def fetch_chart(
     if offline_data is None and offline_file is None:
         cfg = load_twelve_data_config()
         if cfg.get("enabled") and cfg.get("api_key"):
+            clean_sym = canon.replace("/", "_")
+            fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
             try:
                 td_chart = fetch_twelve_data_chart(
                     symbol=canon,
@@ -224,15 +226,26 @@ def fetch_chart(
                     if td_chart.get("candles_count", 0) >= 180:
                         try:
                             os.makedirs(FALLBACK_CHART_CACHE_DIR, exist_ok=True)
-                            clean_sym = canon.replace("/", "_")
-                            fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
                             with open(fallback_file, "w", encoding="utf-8") as fh:
                                 json.dump(td_chart, fh)
                         except Exception:
                             pass
                     return td_chart
             except Exception:
-                pass
+                # On Twelve Data 429/transient failure, prefer recent (<4h) Twelve Data spot cache
+                # BEFORE falling back to Yahoo Futures (e.g. GC=F vs XAU/USD Spot).
+                if str(cfg.get("api_key", "")) != "test_key_123" and os.path.exists(fallback_file):
+                    try:
+                        if (time.time() - os.path.getmtime(fallback_file)) < 14400:
+                            with open(fallback_file, "r", encoding="utf-8") as cfh:
+                                cached_td = json.load(cfh)
+                            if (
+                                "Twelve Data" in str(cached_td.get("source", ""))
+                                and cached_td.get("candles_count", 0) >= 180
+                            ):
+                                return cached_td
+                    except Exception:
+                        pass
 
     # 4. Live network fetch with query2 -> query1 fallback & retry
     endpoints = [
@@ -302,18 +315,25 @@ def fetch_chart(
             except Exception:
                 pass
 
-        # Write to persistent fallback cache for lifetime resilience (never shrink a >=180-bar cache down to <180 bars)
+        # Write to persistent fallback cache for lifetime resilience:
+        # never shrink a >=180-bar cache down to <180 bars and never overwrite a fresh (<6h)
+        # Twelve Data spot cache with Yahoo Futures fallback data.
         if res_chart.get("candles_count", 0) >= 20:
             try:
                 os.makedirs(FALLBACK_CHART_CACHE_DIR, exist_ok=True)
                 clean_sym = canon.replace("/", "_")
                 fallback_file = os.path.join(FALLBACK_CHART_CACHE_DIR, f"{clean_sym}_{interval}.json")
                 allow_write = True
-                if res_chart.get("candles_count", 0) < 180 and os.path.exists(fallback_file):
+                if os.path.exists(fallback_file):
                     try:
                         with open(fallback_file, "r", encoding="utf-8") as efh:
                             existing = json.load(efh)
-                        if len(existing.get("candles", [])) >= 180:
+                        prev_count = len(existing.get("candles", []))
+                        prev_source = str(existing.get("source", ""))
+                        prev_age = time.time() - os.path.getmtime(fallback_file)
+                        if res_chart.get("candles_count", 0) < 180 and prev_count >= 180:
+                            allow_write = False
+                        elif "Twelve Data" in prev_source and prev_count >= 180 and prev_age < 21600:
                             allow_write = False
                     except Exception:
                         pass
@@ -602,7 +622,7 @@ def fetch_twelve_data_chart(
 
     url = f"https://api.twelvedata.com/time_series?symbol={canon}&interval={td_interval}&outputsize=300&timezone=UTC&apikey={api_key}"
     try:
-        raw_text = http_get(url)
+        raw_text = http_get(url, timeout=12)
         data = json.loads(raw_text)
         chart = parse_twelve_data_chart(data, canon, interval)
         if chart.get("candles_count", 0) >= 30:

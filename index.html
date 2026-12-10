@@ -3423,14 +3423,58 @@
                         `;
                     }
                 } else {
+                    const rawRej = confSig.why_rejected;
+                    const confRejText = Array.isArray(rawRej)
+                        ? rawRej.map(x => String(x || '').trim()).filter(Boolean).join(' | ')
+                        : String(rawRej || '').trim();
+                    const rejText = (confRejText || String(autoSig.status_reason || autoSig.reason || '').trim()).trim();
+                    const inEntryZone = Boolean(confSig.is_in_entry_zone);
+                    const autoStatusLbl = String(autoSig.status_label || '');
+                    const isWaitingClose = !isTradeActive && (autoStatusLbl === 'WAITING FOR ENTRY ZONE' || (inEntryZone && score >= 50));
+                    const safeRejText = rejText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+                    let statusHeadingMarathi = 'प्रतीक्षा करा - संस्थात्मक सेटअप कन्फर्मेशन बाकी';
+                    let statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. सध्या मार्केटमध्ये पुरेसा मल्टी-स्ट्रॅटेजी Confluence नाही किंवा ट्रेंड/सेशन कन्फर्मेशन प्रतीक्षेत आहे.`;
+                    let ruleMarathi = 'स्पष्ट SMC स्ट्रक्चर, MTF संरेखन आणि 5m कँडल क्लोज कन्फर्मेशन मिळेपर्यंत सिस्टम सुरक्षितपणे NO SIGNAL मोडमध्ये राहील.';
+
+                    if (rejText.includes('[SESSION GUARD]')) {
+                        statusHeadingMarathi = 'प्रतीक्षा करा - लो लिक्विडिटी सेशन';
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. सध्या मार्केट सक्रिय London/NY किंवा उच्च-व्हॉलॅटिलिटी सेशनबाहेर आहे, त्यामुळे खोटे ब्रेकआउट्स टाळण्यासाठी एंट्री थांबवली आहे.`;
+                        ruleMarathi = 'सक्रिय लिक्विडिटी विंडो किंवा 55+ pips विस्तार (expansion) येईपर्यंत सुरक्षित प्रतीक्षा करा.';
+                    } else if (rejText.includes('[CANDLE GUARD]')) {
+                        statusHeadingMarathi = 'प्रतीक्षा करा - 5m कँडल क्लोज कन्फर्मेशन बाकी';
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> हा एन्ट्री झोनमध्ये आहे, परंतु अद्याप मजबूत इम्पल्सिव्ह कँडल क्लोज (Candle Close Confirmation) मिळालेले नाही.`;
+                        ruleMarathi = 'केवळ विक-टॅप (Wick-only) वर ट्रेड घेतला जात नाही; वैध कँडल क्लोज झाल्यावरच सिग्नल सक्रिय होईल.';
+                    } else if (rejText.includes('[HTF TREND VETO]') || rejText.includes('[MTF CONSOLIDATION GUARD]')) {
+                        statusHeadingMarathi = 'प्रतीक्षा करा - हायर टाईमफ्रेम ट्रेंड विरोध (MTF Conflict)';
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे, परंतु लोअर टाईमफ्रेम आणि हायर टाईमफ्रेम (H4/H1) ट्रेंडमध्ये एकमत नाही किंवा MTF Bias अस्पष्ट आहे.`;
+                        ruleMarathi = 'हायर टाईमफ्रेम आणि एंट्री टाईमफ्रेम एकाच दिशेला येईपर्यंत ट्रेड दिला जाणार नाही.';
+                    } else if (rejText.includes('[RANGE COMPRESSION GUARD]') || score < 50) {
+                        statusHeadingMarathi = 'प्रतीक्षा करा - मार्केट रेंज / कन्सोलिडेशन मध्ये आहे';
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. सध्या Confluence फक्त <strong>${score}%</strong> असून मार्केट रेंज/कन्सोलिडेशन मध्ये असल्यामुळे मजबूत संस्थात्मक दिशेची प्रतीक्षा आहे.`;
+                        ruleMarathi = 'कमी Confluence (Consolidation) मध्ये ओव्हरट्रेडिंग व स्टॉप-लॉस टाळण्यासाठी सिस्टम STRICT NO SIGNAL ठेवते.';
+                    } else if (inEntryZone) {
+                        statusHeadingMarathi = 'एन्ट्री झोनमध्ये - कन्फर्मेशनची प्रतीक्षा';
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> हा Demand/Supply किंवा FVG एन्ट्री झोनमध्ये आला आहे. 5m कँडल क्लोज व फायनल Confluence तपासणी सुरू आहे.`;
+                        ruleMarathi = 'अंतिम कन्फर्मेशन पूर्ण होताच सर्व SL/TP पातळ्यांसह सिग्नल जारी होईल.';
+                    } else {
+                        statusHeadingMarathi = 'प्रतीक्षा करा - किंमत अद्याप वैध एन्ट्री झोनमध्ये नाही';
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. किंमत अद्याप स्ट्रॅटेजीनुसार वैध एन्ट्री झोनमध्ये (Demand/Supply Order Block, FVG किंवा OTE) पोहोचलेली नाही.`;
+                        ruleMarathi = `जोपर्यंत लाइव्ह मार्केट प्राईस वैध एन्ट्री झोनमध्ये येत नाही, तोपर्यंत सिस्टम strictly '${isWaitingClose ? 'WAITING FOR ENTRY ZONE' : 'NO SIGNAL'}' स्थितीत राहील.`;
+                    }
+
+                    const headPrefix = isWaitingClose ? 'WAITING FOR ENTRY ZONE' : 'NO SIGNAL';
+                    const safeRejHtml = safeRejText
+                        ? `<br>• <strong>कारण (Engine Reason):</strong> <span style="color:#fda4af;">${safeRejText}</span>`
+                        : '';
                     box.className = 'decision-box wait-active';
-                    actionEl.innerHTML = `<span class="pulse-dot amber"></span> NO SIGNAL (प्रतीक्षा करा - किंमत अद्याप एन्ट्री झोनमध्ये नाही)  -  Confluence: ${score}% [${grade}]`;
+                    actionEl.innerHTML = `<span class="pulse-dot amber"></span> ${headPrefix} (${statusHeadingMarathi})  -  Confluence: ${score}% [${grade}]`;
                     actionEl.style.color = '#fbbf24';
                     summaryEl.innerHTML = `
-                        <strong>सध्या काय स्थिती आहे? (Current Status & Strategy Rationale):</strong> चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. किंमत अद्याप स्ट्रॅटेजीनुसार व्हॅलिड एन्ट्री झोनमध्ये (Demand/Supply Order Block, FVG, OTE किंवा Breakout Level) पोहोचलेली नाही.<br>
-                        • <strong>SMC स्ट्रक्चर:</strong> ${smc.trend || 'Ranging'} | <strong>झोन:</strong> ${(fib.zone) || 'Equilibrium'} (50% Eq: ${(fib.equilibrium || 0).toFixed(decimals)})<br>
-                        • <strong>ऑर्डर ब्लॉक / FVG:</strong> डिमांड व सप्लाय झोनची चाचणी सुरू आहे.<br>
-                        • <strong>नियम:</strong> जोपर्यंत लाइव्ह मार्केट प्राईस अचूक एन्ट्री झोनमध्ये पोहोचत नाही, तोपर्यंत सिस्टम strictly 'NO SIGNAL' स्थितीत राहील.
+                        <strong>सध्या काय स्थिती आहे? (Current Status & Strategy Rationale):</strong> ${statusExplainMarathi}<br>
+                        • <strong>SMC स्ट्रक्चर:</strong> ${smc.trend || 'Ranging'} | <strong>झोन:</strong> ${(fib.zone) || 'Equilibrium'} (50% Eq: ${(fib.equilibrium || 0).toFixed(decimals)})${safeRejHtml}<br>
+                        • <strong>ऑर्डर ब्लॉक / FVG:</strong> डिमांड व सप्लाय झोन व ट्रेंड अलाइनमेंटची तपासणी सुरू आहे.<br>
+                        • <strong>नियम:</strong> ${ruleMarathi}
                     `;
                 }
             }

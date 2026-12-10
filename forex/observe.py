@@ -771,20 +771,59 @@ class SignalStateManager:
         # 6. No confirmed signal: determine WAITING FOR ENTRY ZONE vs NO SIGNAL (Req 8)
         has_potential_setup = False
         wait_reason = "Price is not in a valid entry zone. Monitoring for Order Block, FVG, OTE, or Breakout level."
+        b_sc = s_sc = c_sc = 0
+        why_rej = ""
+        is_hard_blocked = False
 
         if confluence_signal:
             b_sc = confluence_signal.get("bullish_score", 0)
             s_sc = confluence_signal.get("bearish_score", 0)
             c_sc = confluence_signal.get("confluence_score", 0)
-            if b_sc >= 30 or s_sc >= 30 or c_sc >= 30 or confluence_signal.get("action") in ("BUY", "SELL"):
+            in_zone = bool(confluence_signal.get("is_in_entry_zone"))
+            raw_rej = confluence_signal.get("why_rejected")
+            if isinstance(raw_rej, list):
+                why_rej = " | ".join(str(x).strip() for x in raw_rej if str(x).strip())
+            else:
+                why_rej = str(raw_rej or "").strip()
+            is_hard_blocked = any(
+                tag in why_rej
+                for tag in (
+                    "[SESSION GUARD]",
+                    "[RANGE COMPRESSION GUARD]",
+                    "[VOLATILITY GUARD]",
+                    "[SPREAD GUARD]",
+                    "[ENGINE PAUSED]",
+                    "[DATA UNAVAILABLE]",
+                    "[HTF TREND VETO]",
+                )
+            )
+            if not is_hard_blocked and (
+                in_zone
+                or b_sc >= 50
+                or s_sc >= 50
+                or c_sc >= 50
+                or confluence_signal.get("action") in ("BUY", "SELL")
+            ):
                 has_potential_setup = True
-                wait_reason = "Institutional setup detected. Waiting for 5m candle close inside valid Entry Zone."
+                if in_zone:
+                    wait_reason = "Price inside valid Entry Zone. Waiting for confirming 5m candle close."
+                else:
+                    wait_reason = "Institutional setup detected. Waiting for price & 5m candle close inside valid Entry Zone."
 
-        if entry_signal and entry_signal.get("status") in ("WAITING", "MONITORING"):
+        if (
+            not is_hard_blocked
+            and entry_signal
+            and entry_signal.get("status") in ("WAITING", "MONITORING")
+            and (confluence_signal is None or max(b_sc, s_sc, c_sc) >= 50)
+        ):
             has_potential_setup = True
 
         status_lbl = "WAITING FOR ENTRY ZONE" if has_potential_setup else "NO SIGNAL"
-        final_rsn = risk_block_reason or (wait_reason if has_potential_setup else (status_reason or "No valid institutional setup detected. Market in consolidation."))
+        final_rsn = risk_block_reason or (
+            wait_reason
+            if has_potential_setup
+            else (status_reason or why_rej or "No valid institutional setup detected. Market in consolidation.")
+        )
         why_rej_list = list((confluence_signal or {}).get("why_rejected") or [])
         if risk_block_reason:
             why_rej_list = [risk_block_reason] + why_rej_list
