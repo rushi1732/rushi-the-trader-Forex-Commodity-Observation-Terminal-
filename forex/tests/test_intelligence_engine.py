@@ -683,6 +683,166 @@ class TestSignalAccuracyAndSLFixes(unittest.TestCase):
                 fdata._TD_CHART_CACHE.clear()
                 fdata._TD_CHART_CACHE.update(orig_td_cache)
 
+    def test_signals_converts_aware_et_datetime_to_utc(self):
+        """Passing a UTC-5 (ET) aware datetime for 07:15 UTC (02:15 ET) must evaluate London session in UTC, never dead-zone hour 02."""
+        from datetime import datetime, timezone, timedelta
+        from forex.signals import evaluate_confluence_signal
+
+        et_tz = timezone(timedelta(hours=-5))
+        # 02:15 ET == 07:15 UTC (London prime window open!)
+        now_et_0215 = datetime(2026, 12, 10, 2, 15, tzinfo=et_tz)
+        base_ts = int(now_et_0215.astimezone(timezone.utc).timestamp()) - 149 * 300
+        candles = _make_candles(n=150, start_price=3780.0, step=0.22, base_ts=base_ts)
+        for c in candles:
+            c["high"] = round(max(c["open"], c["close"]) + 2.4, 2)
+            c["low"] = round(min(c["open"], c["close"]) - 2.0, 2)
+
+        sig = evaluate_confluence_signal("XAU/USD", candles, interval="5m", now_dt=now_et_0215)
+        rej_str = " | ".join(str(x) for x in sig.get("why_rejected", []))
+        self.assertNotIn("[SESSION GUARD]", rej_str)
+
+    def test_observe_respects_mtf_aligned_grade_a_and_ignores_stale_bos_level(self):
+        """MTF-aligned Grade A setups must pass even when lagging scan_dir opposes, and old broken BOS levels must not invalidate."""
+        from datetime import datetime, timezone, timedelta
+        from forex.observe import SignalStateManager
+
+        mgr = SignalStateManager()
+        t0 = datetime(2026, 12, 10, 11, 30, tzinfo=timezone.utc)
+        base_ts = int(t0.timestamp()) - 39 * 300
+        candles = _make_candles(n=40, start_price=3780.0, step=0.05, base_ts=base_ts)
+
+        conf_sell = {
+            "action": "SELL",
+            "confluence_score": 68,
+            "grade": "A (High Probability)",
+            "htf_trend": "BULLISH",
+            "is_in_entry_zone": True,
+            "mtf": {"htf_bias": "BEARISH"},
+            "confluence_factors": ["[ENTRY ZONE REACHED] Fractal BSL Sweep 3783.87"],
+            "components": {
+                "smc": {
+                    "structure": {
+                        "latest_bos": {"price": 3776.01, "direction": "BULLISH", "timestamp": int(t0.timestamp()) - 600},
+                        "latest_choch": {"price": 3776.01, "direction": "BULLISH", "timestamp": int(t0.timestamp()) - 900},
+                    }
+                }
+            },
+            "execution_plan": {
+                "entry_price": 3782.44,
+                "stop_loss": 3793.55,
+                "take_profit_1": 3760.21,
+                "take_profit_2": 3743.54,
+                "risk_pips": 111.1,
+                "reward_pips_tp1": 222.3,
+            },
+        }
+        sig1 = mgr.process(
+            symbol="XAU/USD",
+            timeframe="5m",
+            is_open=True,
+            is_fresh=True,
+            now_et=t0,
+            now_utc=t0,
+            current_price=3782.44,
+            candles=candles,
+            scan_info={"direction": "BULLISH"},
+            confluence_signal=conf_sell,
+        )
+        self.assertEqual(sig1["action"], "SELL")
+
+        # Next bar closes at 3786.15 (< SL 3793.55); old 3776.01 BOS level bumps timestamp -> must NOT invalidate
+        t1 = t0 + timedelta(minutes=5)
+        candles_next = candles + [{
+            "timestamp": candles[-1]["timestamp"] + 300,
+            "open": 3782.0,
+            "high": 3786.68,
+            "low": 3780.58,
+            "close": 3786.15,
+            "volume": 1200,
+        }]
+        neutral_stale_bos = {
+            "action": "NEUTRAL",
+            "confluence_score": 25,
+            "is_in_entry_zone": False,
+            "mtf": {"htf_bias": "BEARISH"},
+            "components": {
+                "smc": {
+                    "structure": {
+                        "latest_bos": {"price": 3776.01, "direction": "BULLISH", "timestamp": int(t1.timestamp())},
+                        "latest_choch": {"price": 3776.01, "direction": "BULLISH", "timestamp": int(t0.timestamp()) - 900},
+                    }
+                }
+            },
+        }
+        sig2 = mgr.process(
+            symbol="XAU/USD",
+            timeframe="5m",
+            is_open=True,
+            is_fresh=True,
+            now_et=t1,
+            now_utc=t1,
+            current_price=3786.15,
+            candles=candles_next,
+            scan_info={"direction": "BULLISH"},
+            confluence_signal=neutral_stale_bos,
+        )
+        self.assertEqual(sig2["action"], "SELL")
+
+    def test_cold_start_hydration_recovers_recent_closed_bar_signal(self):
+        """Cold serverless container recovers an un-invalidated signal emitted on a recent closed bar even after candles[-1] rolls forward."""
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from forex.observe import SignalStateManager
+
+        mgr = SignalStateManager()
+        base_ts = int(datetime(2026, 12, 10, 6, 0, tzinfo=timezone.utc).timestamp())
+        candles = _make_candles(n=75, start_price=3790.0, step=-0.15, base_ts=base_ts)
+        target_bar_ts = candles[-4]["timestamp"]
+        now_utc = datetime.fromtimestamp(candles[-1]["timestamp"] + 120, tz=timezone.utc)
+
+        def fake_conf(symbol, candles, interval="5m", **kwargs):
+            last_ts = candles[-1]["timestamp"]
+            if last_ts == target_bar_ts:
+                return {
+                    "action": "SELL",
+                    "confluence_score": 78,
+                    "grade": "A (High Probability)",
+                    "htf_trend": "BEARISH",
+                    "is_in_entry_zone": True,
+                    "mtf": {"htf_bias": "BEARISH"},
+                    "confluence_factors": ["Bearish Supply Zone"],
+                    "execution_plan": {
+                        "entry_price": candles[-1]["close"],
+                        "stop_loss": round(candles[-1]["close"] + 11.0, 2),
+                        "take_profit_1": round(candles[-1]["close"] - 22.0, 2),
+                        "take_profit_2": round(candles[-1]["close"] - 38.5, 2),
+                        "risk_pips": 110.0,
+                        "reward_pips_tp1": 220.0,
+                    },
+                }
+            return {
+                "action": "NEUTRAL",
+                "confluence_score": 30,
+                "htf_trend": "BEARISH",
+                "is_in_entry_zone": False,
+                "mtf": {"htf_bias": "BEARISH"},
+            }
+
+        with patch("forex.observe.evaluate_confluence_signal", side_effect=fake_conf):
+            mgr.hydrate_recent_bars(
+                symbol="XAU/USD",
+                interval="5m",
+                candles=candles,
+                candles_15m=None,
+                now_utc=now_utc,
+                spread_pips=3.0,
+            )
+
+        active = mgr.get_active_signal("XAU/USD")
+        self.assertIsNotNone(active)
+        self.assertEqual(active["action"], "SELL")
+        self.assertEqual(active["confirmed_candle_ts"], target_bar_ts)
+
 
 if __name__ == "__main__":
     unittest.main()

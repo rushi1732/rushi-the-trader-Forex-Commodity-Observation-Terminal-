@@ -73,7 +73,7 @@ def evaluate_confluence_signal(
         else:
             now_utc = wall_utc
     else:
-        now_utc = now_dt if now_dt.tzinfo else now_dt.replace(tzinfo=timezone.utc)
+        now_utc = now_dt.astimezone(timezone.utc) if now_dt.tzinfo else now_dt.replace(tzinfo=timezone.utc)
     now_et = utc_to_et(now_utc)
 
     if live_price is not None and float(live_price) > 0:

@@ -44,7 +44,7 @@ from .smc import analyze_smc
 from .fibonacci import analyze_fibonacci
 from .liquidity import analyze_liquidity
 from .ict import analyze_ict
-from .data import aggregate_5m_to_15m, validate_and_clean_candles
+from .data import aggregate_5m_to_15m, validate_and_clean_candles, _interval_to_seconds
 from .regime import detect_market_regime
 from .mtf import analyze_multi_timeframe
 
@@ -129,6 +129,7 @@ class SignalStateManager:
         self._cooldown: Dict[str, Dict[str, Any]] = {}
         self._session_signal_counts: Dict[str, int] = {}
         self._consecutive_losses: Dict[str, int] = {}
+        self._hydrated_closed_ts: Dict[str, int] = {}
         self._lock = threading.Lock()
 
     def reset(self, symbol: Optional[str] = None) -> None:
@@ -138,6 +139,7 @@ class SignalStateManager:
                 self._active_signals.pop(canon, None)
                 self._cooldown.pop(canon, None)
                 self._consecutive_losses.pop(canon, None)
+                self._hydrated_closed_ts.pop(canon, None)
                 for k in [key for key in self._session_signal_counts if key.startswith(canon + "|")]:
                     self._session_signal_counts.pop(k, None)
             else:
@@ -145,12 +147,109 @@ class SignalStateManager:
                 self._cooldown.clear()
                 self._session_signal_counts.clear()
                 self._consecutive_losses.clear()
+                self._hydrated_closed_ts.clear()
 
     def get_active_signal(self, symbol: str) -> Optional[Dict[str, Any]]:
         canon = normalize_symbol(symbol)
         with self._lock:
             sig = self._active_signals.get(canon)
             return dict(sig) if sig else None
+
+    def hydrate_recent_bars(
+        self,
+        symbol: str,
+        interval: str,
+        candles: List[Dict[str, Any]],
+        candles_15m: Optional[List[Dict[str, Any]]],
+        now_utc: datetime,
+        spread_pips: float,
+        strategy_weights: Optional[Dict[str, float]] = None,
+        min_rr_cfg: float = 2.0,
+        config: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """
+        Deterministically replay recently closed bars on cold serverless instances or
+        right after a bar rollover so just-closed confirmed signals are never dropped.
+        """
+        if not candles or len(candles) < 70:
+            return
+        canon = normalize_symbol(symbol)
+        bar_duration = _interval_to_seconds(interval)
+        last_ts = int(candles[-1].get("timestamp", 0) or 0)
+        if last_ts <= 0:
+            return
+
+        last_closed_idx = len(candles) - 1 if now_utc.timestamp() >= last_ts + bar_duration else len(candles) - 2
+        if last_closed_idx < 50:
+            return
+        last_closed_ts = int(candles[last_closed_idx].get("timestamp", 0) or 0)
+        if last_closed_ts <= 0:
+            return
+
+        with self._lock:
+            prev_hyd_ts = self._hydrated_closed_ts.get(canon)
+        if prev_hyd_ts is not None and prev_hyd_ts >= last_closed_ts:
+            return
+
+        min_replay_ts = now_utc.timestamp() - 5400.0
+        min_start_idx = max(50, last_closed_idx - 17)
+        if prev_hyd_ts is None:
+            start_idx = min_start_idx
+            for k in range(min_start_idx, last_closed_idx + 1):
+                if int(candles[k].get("timestamp", 0) or 0) + bar_duration >= min_replay_ts:
+                    start_idx = k
+                    break
+        else:
+            start_idx = last_closed_idx + 1
+            for k in range(min_start_idx, last_closed_idx + 1):
+                if int(candles[k].get("timestamp", 0) or 0) > prev_hyd_ts:
+                    start_idx = k
+                    break
+
+        for idx in range(start_idx, last_closed_idx + 1):
+            sub = candles[: idx + 1]
+            bar = sub[-1]
+            bar_ts = int(bar.get("timestamp", 0) or 0)
+            bar_close_ts = bar_ts + bar_duration
+            bar_utc = datetime.fromtimestamp(bar_close_ts, tz=timezone.utc)
+            bar_et = utc_to_et(bar_utc)
+            bar_price = float(bar.get("close", 0.0) or 0.0)
+            if bar_price <= 0:
+                continue
+
+            sub_15m = [c for c in (candles_15m or []) if int(c.get("timestamp", 0) or 0) <= bar_ts] if candles_15m else None
+            if sub_15m is not None and len(sub_15m) < 15:
+                sub_15m = None
+            scan_i = analyze_pair(symbol=canon, interval=interval, offline_data={"symbol": canon, "candles": sub})
+            conf_i = evaluate_confluence_signal(
+                symbol=canon,
+                candles=sub,
+                interval=interval,
+                now_dt=bar_utc,
+                asian_range=scan_i.get("asian_setup", {}),
+                candles_15m=sub_15m,
+                live_spread_pips=spread_pips,
+                live_price=bar_price,
+                strategy_weights=strategy_weights,
+                min_rr=min_rr_cfg,
+            )
+            self.process(
+                symbol=canon,
+                timeframe=interval,
+                is_open=True,
+                is_fresh=True,
+                now_et=bar_et,
+                now_utc=bar_utc,
+                current_price=bar_price,
+                candles=sub,
+                scan_info=scan_i,
+                confluence_signal=conf_i,
+                is_offline_test=False,
+                risk_limits=config,
+            )
+
+        with self._lock:
+            self._hydrated_closed_ts[canon] = last_closed_ts
 
     def process(
         self,
@@ -388,7 +487,8 @@ class SignalStateManager:
                 if tp2 is not None and (current_price <= tp2 or period_low <= tp2):
                     is_tp2_hit = True
 
-            # Check market structure opposite break (BOS or CHoCH) that occurred AFTER signal was confirmed
+            # Check market structure opposite break (BOS or CHoCH) that occurred AFTER signal was confirmed.
+            # Ignore repeated timestamps on an already-broken pre-entry swing level inside the profit side.
             active_ts = active.get("confirmed_candle_ts") or active.get("created_timestamp") or 0
             is_struct_break = False
             if confluence_signal and active_ts > 0:
@@ -400,23 +500,51 @@ class SignalStateManager:
                 bos_dir = bos.get("direction") or bos.get("bias")
                 choch_ts = choch.get("timestamp", 0)
                 bos_ts = bos.get("timestamp", 0)
+                choch_px = float(choch.get("price", 0.0) or 0.0)
+                bos_px = float(bos.get("price", 0.0) or 0.0)
+                init_choch_px = active.get("initial_choch_price")
+                init_bos_px = active.get("initial_bos_price")
 
-                # Only invalidate if the opposite structure break actually formed AFTER the trade was confirmed!
                 if side == "BUY":
-                    if (choch_dir == "BEARISH" and choch_ts > active_ts) or (bos_dir == "BEARISH" and bos_ts > active_ts):
+                    new_choch = (
+                        choch_dir == "BEARISH"
+                        and choch_ts > active_ts
+                        and (init_choch_px is None or choch_px != init_choch_px)
+                        and (not entry_ref or choch_px <= 0.0 or choch_px < entry_ref)
+                    )
+                    new_bos = (
+                        bos_dir == "BEARISH"
+                        and bos_ts > active_ts
+                        and (init_bos_px is None or bos_px != init_bos_px)
+                        and (not entry_ref or bos_px <= 0.0 or bos_px < entry_ref)
+                    )
+                    if new_choch or new_bos:
                         is_struct_break = True
                 elif side == "SELL":
-                    if (choch_dir == "BULLISH" and choch_ts > active_ts) or (bos_dir == "BULLISH" and bos_ts > active_ts):
+                    new_choch = (
+                        choch_dir == "BULLISH"
+                        and choch_ts > active_ts
+                        and (init_choch_px is None or choch_px != init_choch_px)
+                        and (not entry_ref or choch_px <= 0.0 or choch_px > entry_ref)
+                    )
+                    new_bos = (
+                        bos_dir == "BULLISH"
+                        and bos_ts > active_ts
+                        and (init_bos_px is None or bos_px != init_bos_px)
+                        and (not entry_ref or bos_px <= 0.0 or bos_px > entry_ref)
+                    )
+                    if new_choch or new_bos:
                         is_struct_break = True
 
             # Check macro trend reversal against active signal
             scan_dir = (scan_info or {}).get("direction", "NEUTRAL") if scan_info else "NEUTRAL"
             initial_scan_dir = active.get("initial_scan_dir")
+            live_mtf_bias = ((confluence_signal or {}).get("mtf") or {}).get("htf_bias", "NEUTRAL") if confluence_signal else "NEUTRAL"
             is_trend_reversed = False
             if scan_dir != "NEUTRAL":
-                if side == "BUY" and scan_dir == "BEARISH" and initial_scan_dir != "BEARISH":
+                if side == "BUY" and scan_dir == "BEARISH" and initial_scan_dir != "BEARISH" and live_mtf_bias != "BULLISH":
                     is_trend_reversed = True
-                elif side == "SELL" and scan_dir == "BULLISH" and initial_scan_dir != "BULLISH":
+                elif side == "SELL" and scan_dir == "BULLISH" and initial_scan_dir != "BULLISH" and live_mtf_bias != "BEARISH":
                     is_trend_reversed = True
 
             # Check signal age (90 minutes max duration for intraday 5m setup without hitting target)
@@ -493,7 +621,7 @@ class SignalStateManager:
         # 5. Check Candle Close Confirmation for NEW signals (Req 2)
         last_candle = candles[-1] if candles else {}
         last_candle_ts = last_candle.get("timestamp", 0)
-        bar_duration = 300  # 5 minutes
+        bar_duration = _interval_to_seconds(timeframe)
 
         if is_offline_test:
             candle_is_closed = True
@@ -640,27 +768,23 @@ class SignalStateManager:
                         )
 
         # Strict Technical Bias & HTF Alignment Gate (Card 2 vs Card 3 Consistency)
-        # Card 2 Technical Bias vetoes candidate actions unless candidate is Elite A+ (score >= 80)
+        # Respect higher-timeframe D1/H4 MTF verdict when aligned with signal side so lagging
+        # short-term scanner EMAs never suppress valid Grade A institutional setups.
         scan_dir = (scan_info or {}).get("direction", "NEUTRAL") if scan_info else "NEUTRAL"
         htf_dir = (confluence_signal or {}).get("htf_trend", "NEUTRAL") if confluence_signal else "NEUTRAL"
+        mtf_bias = ((confluence_signal or {}).get("mtf") or {}).get("htf_bias", "NEUTRAL") if confluence_signal else "NEUTRAL"
         cand_score = (confluence_signal or {}).get("confluence_score", 0) if confluence_signal else 0
         is_elite_setup = (cand_score >= 80)
 
-        if candidate_action == "BUY":
-            # If Technical Bias or HTF Macro Trend is actively BEARISH, block counter-trend BUY unless Elite A+
-            if scan_dir == "BEARISH" and not is_elite_setup:
+        if candidate_action == "BUY" and mtf_bias not in ("BUY", "BULLISH"):
+            if htf_dir == "BEARISH" and scan_dir == "BEARISH":
                 candidate_action = None
-            elif htf_dir == "BEARISH" and not is_elite_setup:
+            elif not is_elite_setup and (scan_dir == "BEARISH" or htf_dir == "BEARISH"):
                 candidate_action = None
-            elif htf_dir == "BEARISH" and scan_dir == "BEARISH":
+        elif candidate_action == "SELL" and mtf_bias not in ("SELL", "BEARISH"):
+            if htf_dir == "BULLISH" and scan_dir == "BULLISH":
                 candidate_action = None
-        elif candidate_action == "SELL":
-            # If Technical Bias or HTF Macro Trend is actively BULLISH, block counter-trend SELL unless Elite A+
-            if scan_dir == "BULLISH" and not is_elite_setup:
-                candidate_action = None
-            elif htf_dir == "BULLISH" and not is_elite_setup:
-                candidate_action = None
-            elif htf_dir == "BULLISH" and scan_dir == "BULLISH":
+            elif not is_elite_setup and (scan_dir == "BULLISH" or htf_dir == "BULLISH"):
                 candidate_action = None
 
         if candidate_action in ("BUY", "SELL") and candle_is_closed:
@@ -715,6 +839,9 @@ class SignalStateManager:
             # Confirm and latch new signal (frozen, non-repainting metadata + explainability)
             exp_dt_et = now_et + timedelta(minutes=90)
             conf_why_gen = (confluence_signal or {}).get("why_generated") or candidate_factors
+            smc_struct_init = ((confluence_signal or {}).get("components", {}).get("smc") or {}).get("structure") or {}
+            init_bos_px = float((smc_struct_init.get("latest_bos") or {}).get("price", 0.0) or 0.0) or None
+            init_choch_px = float((smc_struct_init.get("latest_choch") or {}).get("price", 0.0) or 0.0) or None
             new_sig = {
                 "action": candidate_action,
                 "status_label": f"{candidate_action} CONFIRMED",
@@ -724,6 +851,8 @@ class SignalStateManager:
                 "entry_reference": candidate_entry,
                 "stop_loss": candidate_sl,
                 "initial_stop_loss": candidate_sl,
+                "initial_bos_price": init_bos_px,
+                "initial_choch_price": init_choch_px,
                 "invalidation_level": candidate_sl,
                 "is_breakeven_protected": False,
                 "tp1_hit": False,
@@ -944,7 +1073,7 @@ def observe_pair(
     if now_dt is None:
         now_utc = datetime.now(timezone.utc)
     else:
-        now_utc = now_dt if now_dt.tzinfo else now_dt.replace(tzinfo=timezone.utc)
+        now_utc = now_dt.astimezone(timezone.utc) if now_dt.tzinfo else now_dt.replace(tzinfo=timezone.utc)
     now_et = utc_to_et(now_utc)
 
     is_gold = "XAU" in canon
@@ -1104,7 +1233,7 @@ def observe_pair(
         symbol=canon,
         candles=candles,
         interval=interval,
-        now_dt=now_et,
+        now_dt=now_utc,
         asian_range=asian_setup,
         candles_15m=candles_15m,
         live_spread_pips=spread_pips,
@@ -1225,16 +1354,7 @@ def observe_pair(
             "auto_signal": auto_sig,
         }
 
-    # 4. Scanner & Technical Context
-    scan_info = analyze_pair(
-        symbol=canon,
-        interval=interval,
-        offline_file=offline_file,
-        offline_data=offline_data,
-    )
-
-    direction = scan_info.get("direction", "NEUTRAL")
-    asian_setup = scan_info.get("asian_setup", {})
+    # 4. Reuse already-computed scanner & institutional confluence analysis for active bar
     if not (live_tick and float(live_tick.get("mid") or live_tick.get("last") or 0.0) > 0):
         latest_close = latest_candle["close"]
         spread_pips = info.get("default_spread", 1.0)
@@ -1249,20 +1369,24 @@ def observe_pair(
         spread_pips=spread_pips,
     )
 
-    # 5b. Evaluate Institutional Confluence (SMC + ICT + Fibonacci + Liquidity)
-    confluence_sig = evaluate_confluence_signal(
-        symbol=canon,
-        candles=candles,
-        interval=interval,
-        now_dt=now_et,
-        asian_range=asian_setup,
-        candles_15m=candles_15m,
-        live_spread_pips=spread_pips,
-        offline_data=offline_data,
-        live_price=latest_close,
-        strategy_weights=strategy_weights,
-        min_rr=min_rr_cfg,
-    )
+    if is_offline_test is None:
+        is_offline = (offline_data is not None or offline_file is not None)
+    else:
+        is_offline = is_offline_test
+
+    # 5b. Hydrate recently closed bars on cold serverless instances / bar rollovers
+    if not is_offline and offline_data is None and offline_file is None and len(candles) >= 70:
+        SIGNAL_STATE_MANAGER.hydrate_recent_bars(
+            symbol=canon,
+            interval=interval,
+            candles=candles,
+            candles_15m=candles_15m,
+            now_utc=now_utc,
+            spread_pips=spread_pips,
+            strategy_weights=strategy_weights,
+            min_rr_cfg=min_rr_cfg,
+            config=config,
+        )
 
     # 6. Paper Simulation (If setup is confirmed and price is in a valid entry zone)
     paper_simulation = None
@@ -1406,10 +1530,6 @@ def observe_pair(
             except Exception:
                 pass
 
-    if is_offline_test is None:
-        is_offline = (offline_data is not None or offline_file is not None)
-    else:
-        is_offline = is_offline_test
     auto_sig = build_auto_signal(
         symbol=canon,
         timeframe=interval,
@@ -1417,7 +1537,7 @@ def observe_pair(
         is_fresh=True,
         now_et=now_et,
         now_utc=now_utc,
-        status_reason="Institutional setup active" if (confluence_sig.get("action") in ("BUY", "SELL")) else ("Breakout active" if paper_simulation and "error" not in paper_simulation else "Price is not in a valid entry zone. Monitoring for Order Block, FVG, OTE, or Breakout level."),
+        status_reason="Institutional setup active" if (confluence_sig.get("action") in ("BUY", "SELL")) else ("Breakout active" if paper_simulation and "error" not in paper_simulation else None),
         scan_info=scan_info,
         entry_signal=entry_signal,
         paper_simulation=paper_simulation,
