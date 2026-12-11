@@ -843,6 +843,91 @@ class TestSignalAccuracyAndSLFixes(unittest.TestCase):
         self.assertEqual(active["action"], "SELL")
         self.assertEqual(active["confirmed_candle_ts"], target_bar_ts)
 
+    def test_causal_breakeven_does_not_retrigger_on_pre_be_candle_wick(self):
+        """Promoting SL to Breakeven at +1R must NOT retroactively evaluate against an earlier candle low that happened before +1R."""
+        from datetime import datetime, timezone, timedelta
+        from forex.observe import SignalStateManager
+
+        mgr = SignalStateManager()
+        t0 = datetime(2026, 12, 11, 10, 30, tzinfo=timezone.utc)
+        base_ts = int(t0.timestamp()) - 39 * 300
+        candles = _make_candles(n=40, start_price=3720.0, step=0.05, base_ts=base_ts)
+        conf_buy = {
+            "action": "BUY",
+            "confluence_score": 75,
+            "grade": "A (High Probability)",
+            "htf_trend": "BULLISH",
+            "is_in_entry_zone": True,
+            "mtf": {"htf_bias": "BULLISH"},
+            "confluence_factors": ["Institutional EMA-9/21 Trend Pullback"],
+            "execution_plan": {
+                "entry_price": 3721.56,
+                "stop_loss": 3711.56,
+                "take_profit_1": 3741.56,
+                "take_profit_2": 3756.56,
+                "risk_pips": 100.0,
+                "reward_pips_tp1": 200.0,
+            },
+        }
+        sig0 = mgr.process("XAU/USD", "5m", True, True, t0, t0, 3721.56, candles, confluence_signal=conf_buy)
+        self.assertEqual(sig0["action"], "BUY")
+
+        neutral = {"action": "NEUTRAL", "confluence_score": 40, "mtf": {"htf_bias": "BULLISH"}}
+        # Bar 1 dips briefly to 3720.76 (safely above initial SL 3711.56, below future BE 3721.66)
+        b1_ts = candles[-1]["timestamp"] + 300
+        candles_1 = candles + [{"timestamp": b1_ts, "open": 3721.5, "high": 3728.42, "low": 3720.76, "close": 3728.21, "volume": 100}]
+        sig1 = mgr.process("XAU/USD", "5m", True, True, t0 + timedelta(minutes=5), t0 + timedelta(minutes=5), 3728.21, candles_1, confluence_signal=neutral)
+        self.assertEqual(sig1["action"], "BUY")
+
+        # Bar 2 hits +1R (>= 3731.56), triggering BE protection (SL -> 3721.66)
+        b2_ts = b1_ts + 300
+        candles_2 = candles_1 + [{"timestamp": b2_ts, "open": 3728.2, "high": 3732.46, "low": 3727.80, "close": 3729.39, "volume": 100}]
+        sig2 = mgr.process("XAU/USD", "5m", True, True, t0 + timedelta(minutes=10), t0 + timedelta(minutes=10), 3729.39, candles_2, confluence_signal=neutral)
+        self.assertEqual(sig2["action"], "BUY")
+        self.assertTrue(sig2["is_breakeven_protected"])
+
+        # Bar 3 stays well above BE (3729.26 low > 3721.66); MUST remain active BUY, NOT killed by Bar 1's 3720.76 low
+        b3_ts = b2_ts + 300
+        candles_3 = candles_2 + [{"timestamp": b3_ts, "open": 3729.4, "high": 3731.50, "low": 3729.26, "close": 3730.50, "volume": 100}]
+        sig3 = mgr.process("XAU/USD", "5m", True, True, t0 + timedelta(minutes=15), t0 + timedelta(minutes=15), 3730.50, candles_3, confluence_signal=neutral)
+        self.assertEqual(sig3["action"], "BUY")
+        self.assertEqual(sig3["stop_loss"], 3721.66)
+
+    def test_confluence_score_reaches_50_to_100_without_49_cap(self):
+        """Aligned multi-timeframe bull trends display realistic >=50% readiness scores instead of clamping all neutral bars to <=49."""
+        from datetime import datetime, timezone
+        from forex.signals import evaluate_confluence_signal
+
+        base_ts = int(datetime(2026, 12, 11, 8, 55, tzinfo=timezone.utc).timestamp()) - 149 * 300
+        candles = []
+        px = 3650.0
+        for i in range(150):
+            # Realistic zig-zag uptrend waves producing clear BOS/HL swings with normal bullish/pullback bodies
+            mod = i % 25
+            delta = 2.2 if mod < 16 else (-1.4 if mod < 22 else 2.6)
+            o = px
+            c = o + delta
+            hi = max(o, c) + (0.6 if delta > 0 else 0.9)
+            lo = min(o, c) - (0.9 if delta > 0 else 0.6)
+            candles.append({
+                "timestamp": base_ts + i * 300,
+                "open": round(o, 2),
+                "high": round(hi, 2),
+                "low": round(lo, 2),
+                "close": round(c, 2),
+                "volume": 1000,
+            })
+            px = c
+
+        sig = evaluate_confluence_signal(
+            "XAU/USD",
+            candles,
+            interval="5m",
+            now_dt=datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc),
+        )
+        self.assertGreaterEqual(sig["confluence_score"], 50)
+        self.assertLessEqual(sig["confluence_score"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()

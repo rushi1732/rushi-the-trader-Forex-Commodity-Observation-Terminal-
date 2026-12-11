@@ -418,74 +418,97 @@ class SignalStateManager:
                 # Sanity guard: discard mismatched candles deviating > 8% from entry (e.g. stale cache or cross-asset fixtures)
                 recent_candles = [c for c in recent_candles if abs(c.get("close", entry_ref) - entry_ref) / entry_ref <= 0.08]
 
-            candle_highs = [c.get("high", current_price) for c in recent_candles] + ([current_price] if current_price > 0 else [])
-            candle_lows = [c.get("low", current_price) for c in recent_candles] + ([current_price] if current_price > 0 else [])
-            period_high = max(candle_highs) if candle_highs else current_price
-            period_low = min(candle_lows) if candle_lows else current_price
-
-            # Dynamic Breakeven & Trailing Stop Protection (Risk-Free Trade Logic)
-            if entry_ref and initial_sl and current_price > 0.0:
-                risk_dist = abs(entry_ref - initial_sl)
-                if risk_dist > 0.0:
-                    if side == "BUY":
-                        profit_dist = max(current_price - entry_ref, period_high - entry_ref)
-                        # 1. Breakeven Protection at 1R profit: lock in +1 pip buffer
-                        if profit_dist >= risk_dist * 1.0:
-                            be_level = round(entry_ref + (pip_size * 1.0), decimals)
-                            if sl is None or sl < be_level:
-                                sl = be_level
-                                active["stop_loss"] = be_level
-                                active["is_breakeven_protected"] = True
-                                active["status_label"] = "BUY (BREAKEVEN PROTECTED / 1R REACHED)"
-
-                        # 2. Lock 1R profit once TP1 (2R) is touched
-                        if tp1 and (current_price >= tp1 or period_high >= tp1):
-                            t1_level = round(entry_ref + (risk_dist * 1.0), decimals)
-                            if sl is None or sl < t1_level:
-                                sl = t1_level
-                                active["stop_loss"] = t1_level
-                                active["tp1_hit"] = True
-                                active["status_label"] = "BUY (TP1 REACHED - TRAILED TO +1R)"
-
-                    elif side == "SELL":
-                        profit_dist = max(entry_ref - current_price, entry_ref - period_low)
-                        # 1. Breakeven Protection at 1R profit: lock in -1 pip buffer
-                        if profit_dist >= risk_dist * 1.0:
-                            be_level = round(entry_ref - (pip_size * 1.0), decimals)
-                            if sl is None or sl > be_level:
-                                sl = be_level
-                                active["stop_loss"] = be_level
-                                active["is_breakeven_protected"] = True
-                                active["status_label"] = "SELL (BREAKEVEN PROTECTED / 1R REACHED)"
-
-                        # 2. Lock 1R profit once TP1 (2R) is touched
-                        if tp1 and (current_price <= tp1 or period_low <= tp1):
-                            t1_level = round(entry_ref - (risk_dist * 1.0), decimals)
-                            if sl is None or sl > t1_level:
-                                sl = t1_level
-                                active["stop_loss"] = t1_level
-                                active["tp1_hit"] = True
-                                active["status_label"] = "SELL (TP1 REACHED - TRAILED TO +1R)"
-
+            # Causal chronological evaluation across bars since confirmation (never apply a newly
+            # activated BE/TP1 stop retroactively against earlier candle wicks that predated BE!).
             is_sl_hit = False
             is_tp2_hit = False
+            risk_dist = abs(entry_ref - initial_sl) if (entry_ref and initial_sl) else 0.0
+            if recent_candles and initial_sl is not None:
+                # Re-simulate SL progression strictly forward from initial_sl across closed bars
+                sl = initial_sl
+                active["stop_loss"] = initial_sl
+                active["is_breakeven_protected"] = False
+                active["tp1_hit"] = False
+                active["status_label"] = f"{side} CONFIRMED"
+
+            def _apply_trailing(px_fav: float) -> None:
+                nonlocal sl
+                if not entry_ref or risk_dist <= 0.0:
+                    return
+                if side == "BUY":
+                    profit_dist = px_fav - entry_ref
+                    if profit_dist >= risk_dist * 1.0:
+                        be_level = round(entry_ref + (pip_size * 1.0), decimals)
+                        if sl is None or sl < be_level:
+                            sl = be_level
+                            active["stop_loss"] = be_level
+                            active["is_breakeven_protected"] = True
+                            active["status_label"] = "BUY (BREAKEVEN PROTECTED / 1R REACHED)"
+                    if tp1 and px_fav >= tp1:
+                        t1_level = round(entry_ref + (risk_dist * 1.0), decimals)
+                        if sl is None or sl < t1_level:
+                            sl = t1_level
+                            active["stop_loss"] = t1_level
+                            active["tp1_hit"] = True
+                            active["status_label"] = "BUY (TP1 REACHED - TRAILED TO +1R)"
+                elif side == "SELL":
+                    profit_dist = entry_ref - px_fav
+                    if profit_dist >= risk_dist * 1.0:
+                        be_level = round(entry_ref - (pip_size * 1.0), decimals)
+                        if sl is None or sl > be_level:
+                            sl = be_level
+                            active["stop_loss"] = be_level
+                            active["is_breakeven_protected"] = True
+                            active["status_label"] = "SELL (BREAKEVEN PROTECTED / 1R REACHED)"
+                    if tp1 and px_fav <= tp1:
+                        t1_level = round(entry_ref - (risk_dist * 1.0), decimals)
+                        if sl is None or sl > t1_level:
+                            sl = t1_level
+                            active["stop_loss"] = t1_level
+                            active["tp1_hit"] = True
+                            active["status_label"] = "SELL (TP1 REACHED - TRAILED TO +1R)"
+
+            for rc in recent_candles:
+                rc_h = float(rc.get("high", current_price) or current_price)
+                rc_l = float(rc.get("low", current_price) or current_price)
+                if side == "BUY":
+                    if sl is not None and rc_l <= sl:
+                        is_sl_hit = True
+                        break
+                    if tp2 is not None and rc_h >= tp2:
+                        is_tp2_hit = True
+                        break
+                    _apply_trailing(rc_h)
+                elif side == "SELL":
+                    if sl is not None and rc_h >= sl:
+                        is_sl_hit = True
+                        break
+                    if tp2 is not None and rc_l <= tp2:
+                        is_tp2_hit = True
+                        break
+                    _apply_trailing(rc_l)
+
+            if not is_sl_hit and not is_tp2_hit and current_price > 0.0:
+                if side == "BUY":
+                    if sl is not None and current_price <= sl:
+                        is_sl_hit = True
+                    elif tp2 is not None and current_price >= tp2:
+                        is_tp2_hit = True
+                    else:
+                        _apply_trailing(current_price)
+                elif side == "SELL":
+                    if sl is not None and current_price >= sl:
+                        is_sl_hit = True
+                    elif tp2 is not None and current_price <= tp2:
+                        is_tp2_hit = True
+                    else:
+                        _apply_trailing(current_price)
 
             # Strict stale/cross-asset sanity check: if active signal entry deviates > 8% from current price, purge immediately
             is_price_insane = False
             if entry_ref is not None and current_price > 0.0:
                 if abs(entry_ref - current_price) / current_price > 0.08:
                     is_price_insane = True
-
-            if side == "BUY":
-                if sl is not None and (current_price <= sl or period_low <= sl):
-                    is_sl_hit = True
-                if tp2 is not None and (current_price >= tp2 or period_high >= tp2):
-                    is_tp2_hit = True
-            elif side == "SELL":
-                if sl is not None and (current_price >= sl or period_high >= sl):
-                    is_sl_hit = True
-                if tp2 is not None and (current_price <= tp2 or period_low <= tp2):
-                    is_tp2_hit = True
 
             # Check market structure opposite break (BOS or CHoCH) that occurred AFTER signal was confirmed.
             # Ignore repeated timestamps on an already-broken pre-entry swing level inside the profit side.
