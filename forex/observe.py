@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional, Any, Tuple
 import threading
@@ -130,6 +131,8 @@ class SignalStateManager:
         self._session_signal_counts: Dict[str, int] = {}
         self._consecutive_losses: Dict[str, int] = {}
         self._hydrated_closed_ts: Dict[str, int] = {}
+        self._emitted_candle_keys: Dict[str, int] = {}
+        self._signal_history: List[Dict[str, Any]] = []
         self._lock = threading.Lock()
 
     def reset(self, symbol: Optional[str] = None) -> None:
@@ -142,12 +145,53 @@ class SignalStateManager:
                 self._hydrated_closed_ts.pop(canon, None)
                 for k in [key for key in self._session_signal_counts if key.startswith(canon + "|")]:
                     self._session_signal_counts.pop(k, None)
+                for k in [key for key in self._emitted_candle_keys if key.startswith(canon + "|")]:
+                    self._emitted_candle_keys.pop(k, None)
+                self._signal_history = [h for h in self._signal_history if h.get("symbol") != canon]
             else:
                 self._active_signals.clear()
                 self._cooldown.clear()
                 self._session_signal_counts.clear()
                 self._consecutive_losses.clear()
                 self._hydrated_closed_ts.clear()
+                self._emitted_candle_keys.clear()
+                self._signal_history.clear()
+
+    def _next_signal_id(self, canon: str, timeframe: str) -> str:
+        return f"SIG-{canon.replace('/', '')}-{timeframe}-{uuid.uuid4().hex[:8].upper()}"
+
+    def _record_history(self, entry: Dict[str, Any]) -> None:
+        """Record generated or rejected signal state with duplicate filtering on identical candle/outcome."""
+        with self._lock:
+            dedup_sig = (
+                entry.get("symbol"),
+                entry.get("timeframe"),
+                entry.get("confirmed_candle_ts"),
+                entry.get("history_status"),
+                entry.get("action"),
+                (entry.get("rejection_reasons") or [""])[0],
+            )
+            if self._signal_history:
+                last = self._signal_history[0]
+                last_sig = (
+                    last.get("symbol"),
+                    last.get("timeframe"),
+                    last.get("confirmed_candle_ts"),
+                    last.get("history_status"),
+                    last.get("action"),
+                    (last.get("rejection_reasons") or [""])[0],
+                )
+                if dedup_sig == last_sig and entry.get("history_status") != "GENERATED":
+                    return
+            self._signal_history.insert(0, entry)
+            if len(self._signal_history) > 250:
+                self._signal_history = self._signal_history[:250]
+
+    def get_signal_history(self, symbol: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        canon = normalize_symbol(symbol) if symbol else None
+        with self._lock:
+            rows = [dict(h) for h in self._signal_history if (not canon or h.get("symbol") == canon)]
+        return rows[:max(1, int(limit))]
 
     def get_active_signal(self, symbol: str) -> Optional[Dict[str, Any]]:
         canon = normalize_symbol(symbol)
@@ -277,6 +321,7 @@ class SignalStateManager:
         max_signals_per_session = int(risk_limits.get("max_signals_per_session", 5) or 5)
         daily_loss_limit_usd = float(risk_limits.get("daily_loss_limit_usd", 150.0) or 150.0)
         daily_realized_pnl_usd = float(risk_limits.get("daily_realized_pnl_usd", 0.0) or 0.0)
+        has_external_active_trade = bool(risk_limits.get("has_active_paper_trade", False))
         session_date_key = f"{canon}|{now_et.strftime('%Y-%m-%d')}"
 
         # 1. Closed market enforcement (Req 8 & 10)
@@ -681,6 +726,16 @@ class SignalStateManager:
         candidate_reason = None
 
         # 100% Pure Institutional 4-Strategy Confluence Engine: SMC + ICT + Fibonacci + Liquidity
+        risk_block_reason: Optional[str] = None
+        if "XAU" in canon:
+            min_safe_dist = 4.00
+        elif "BTC" in canon:
+            min_safe_dist = max(650.0, current_price * 0.0085) if current_price >= 65000.0 else max(150.0, current_price * 0.0055)
+        elif "JPY" in canon:
+            min_safe_dist = 0.20
+        else:
+            min_safe_dist = 0.0015
+
         if confluence_signal and confluence_signal.get("action") in ("BUY", "SELL"):
             c_action = confluence_signal["action"]
             plan = confluence_signal.get("execution_plan", {})
@@ -705,21 +760,45 @@ class SignalStateManager:
                 candidate_reward_pips_tp2 = plan.get("reward_pips_tp2")
                 candidate_reward_pips_tp3 = plan.get("reward_pips_tp3")
 
-                # If live market price drifted since confluence evaluation, shift SL and TPs exactly with candidate_entry
+                # Validate structural SL anchoring without dragging invalidation linearly off its level
                 plan_entry = plan.get("entry_price")
-                if plan_entry is not None and candidate_entry > 0 and abs(candidate_entry - plan_entry) > 0.00001:
-                    diff = round(candidate_entry - plan_entry, decimals)
-                    if candidate_sl is not None:
-                        candidate_sl = round(candidate_sl + diff, decimals)
-                    if candidate_tp1 is not None:
-                        candidate_tp1 = round(candidate_tp1 + diff, decimals)
-                    if candidate_tp2 is not None:
-                        candidate_tp2 = round(candidate_tp2 + diff, decimals)
-                    if candidate_tp3 is not None:
-                        candidate_tp3 = round(candidate_tp3 + diff, decimals)
+                if candidate_entry <= 0:
+                    candidate_action = None
+                    risk_block_reason = "[STALE PRICE GUARD] Current market price missing or invalid."
+                elif plan_entry is not None and candidate_entry > 0 and abs(candidate_entry - plan_entry) > 0.00001:
+                    drift = abs(candidate_entry - plan_entry)
+                    base_risk = abs(plan_entry - candidate_sl) if candidate_sl else min_safe_dist
+                    max_drift = (max(80.0, current_price * 0.0025) if "BTC" in canon else max(pip_size * 15.0, base_risk * 0.50))
+                    sl_violated = (
+                        (c_action == "BUY" and candidate_sl >= candidate_entry)
+                        or (c_action == "SELL" and candidate_sl <= candidate_entry)
+                    )
+                    if drift > max_drift or sl_violated:
+                        candidate_action = None
+                        risk_block_reason = (
+                            f"[STALE PRICE GUARD] Price drifted {round(drift / pip_size, 1)}p from setup entry "
+                            f"({plan_entry} -> {candidate_entry}); structural SL {candidate_sl} invalidated."
+                        )
+                    else:
+                        # Keep candidate_sl anchored at structural invalidation and recompute exact 2R / 3.5R / 4.5R targets
+                        eff_risk = abs(candidate_entry - candidate_sl)
+                        candidate_risk_pips = round(eff_risk / pip_size, 1)
+                        rr1 = float(candidate_rr or 2.0)
+                        if c_action == "BUY":
+                            candidate_tp1 = round(candidate_entry + eff_risk * rr1, decimals)
+                            candidate_tp2 = round(candidate_entry + eff_risk * 3.5, decimals)
+                            candidate_tp3 = round(candidate_entry + eff_risk * 4.5, decimals)
+                        else:
+                            candidate_tp1 = round(candidate_entry - eff_risk * rr1, decimals)
+                            candidate_tp2 = round(candidate_entry - eff_risk * 3.5, decimals)
+                            candidate_tp3 = round(candidate_entry - eff_risk * 4.5, decimals)
+                        candidate_reward_pips = round((eff_risk * rr1) / pip_size, 1)
+                        candidate_reward_pips_tp2 = round((eff_risk * 3.5) / pip_size, 1)
+                        candidate_reward_pips_tp3 = round((eff_risk * 4.5) / pip_size, 1)
 
-                factors_str = " | ".join(candidate_factors[:2]) if candidate_factors else "Institutional multi-factor alignment"
-                candidate_reason = f"Confirmed {c_action} Institutional Setup ({candidate_grade}, Score: {candidate_score}%): {factors_str}"
+                if candidate_action:
+                    factors_str = " | ".join(candidate_factors[:2]) if candidate_factors else "Institutional multi-factor alignment"
+                    candidate_reason = f"Confirmed {c_action} Institutional Setup ({candidate_grade}, Score: {candidate_score}%): {factors_str}"
         elif is_offline_test and paper_simulation and isinstance(paper_simulation, dict) and "error" not in paper_simulation:
             # Fallback ONLY for offline unit tests where confluence_signal wasn't provided
             b_side = paper_simulation.get("side", "BUY")
@@ -740,13 +819,15 @@ class SignalStateManager:
             candidate_factors = ["Candle closed beyond breakout boundary in valid entry zone"]
             candidate_reason = f"Confirmed {b_side} signal: completed candle closed beyond setup boundary. 2R target planned."
 
-        # Cooldown & Risk Safety Checks:
-        # 1. Anti-Whiplash Reversal Protection: Enforce at least 3 confirmed candles (15m) cooldown before reversing direction
-        # 2. Circuit Breaker after Stop Loss hit: Enforce 3-bar (or 6-bar on >=2 consecutive losses) cooldown
-        # 3. Daily simulated loss limit & max session signal limit enforcement
-        risk_block_reason: Optional[str] = None
+        # Cooldown, Duplicate Prevention, Active Paper Trade & Risk Safety Checks
         if candidate_action and not is_offline_test:
-            if daily_realized_pnl_usd <= -abs(daily_loss_limit_usd):
+            if has_external_active_trade:
+                candidate_action = None
+                risk_block_reason = "[ACTIVE TRADE GUARD] Previous simulated paper trade still active; new signal prohibited until closed."
+            elif self._emitted_candle_keys.get(f"{canon}|{timeframe}|{candidate_action}") == confirmed_candle_ts:
+                candidate_action = None
+                risk_block_reason = "[DUPLICATE GUARD] Signal already generated for this confirmed candle snapshot."
+            elif daily_realized_pnl_usd <= -abs(daily_loss_limit_usd):
                 candidate_action = None
                 risk_block_reason = (
                     f"[DAILY LOSS GUARD] Daily simulated loss limit reached "
@@ -865,7 +946,9 @@ class SignalStateManager:
             smc_struct_init = ((confluence_signal or {}).get("components", {}).get("smc") or {}).get("structure") or {}
             init_bos_px = float((smc_struct_init.get("latest_bos") or {}).get("price", 0.0) or 0.0) or None
             init_choch_px = float((smc_struct_init.get("latest_choch") or {}).get("price", 0.0) or 0.0) or None
+            sig_id = self._next_signal_id(canon, timeframe)
             new_sig = {
+                "signal_id": sig_id,
                 "action": candidate_action,
                 "status_label": f"{candidate_action} CONFIRMED",
                 "strategy": candidate_strategy,
@@ -890,6 +973,8 @@ class SignalStateManager:
                 "reward_pips_tp2": candidate_reward_pips_tp2,
                 "reward_pips_tp3": candidate_reward_pips_tp3,
                 "confluence_score": candidate_score,
+                "trade_eligibility": (confluence_signal or {}).get("trade_eligibility"),
+                "entry_zone_validation": (confluence_signal or {}).get("entry_zone_validation"),
                 "grade": candidate_grade,
                 "confluence_factors": candidate_factors,
                 "why_generated": conf_why_gen,
@@ -918,6 +1003,26 @@ class SignalStateManager:
                 with self._lock:
                     self._active_signals[canon] = new_sig
                     self._session_signal_counts[session_date_key] = self._session_signal_counts.get(session_date_key, 0) + 1
+                    self._emitted_candle_keys[f"{canon}|{timeframe}|{candidate_action}"] = int(confirmed_candle_ts or 0)
+            self._record_history({
+                "signal_id": sig_id,
+                "symbol": canon,
+                "timeframe": timeframe,
+                "history_status": "GENERATED",
+                "action": candidate_action,
+                "status_label": new_sig["status_label"],
+                "entry_reference": candidate_entry,
+                "stop_loss": candidate_sl,
+                "take_profit": candidate_tp1,
+                "confluence_score": candidate_score,
+                "eligibility_score": ((confluence_signal or {}).get("trade_eligibility") or {}).get("eligibility_score"),
+                "entry_zone_status": ((confluence_signal or {}).get("entry_zone_validation") or {}).get("status"),
+                "rejection_reasons": [],
+                "confirmed_candle_ts": int(confirmed_candle_ts or 0),
+                "timestamp_et": new_sig["timestamp_et"],
+                "timestamp_utc": new_sig["timestamp_utc"],
+                "paper_mode": True,
+            })
             return new_sig
 
         # 6. No confirmed signal: determine WAITING FOR ENTRY ZONE vs NO SIGNAL (Req 8)
@@ -978,11 +1083,35 @@ class SignalStateManager:
         )
         why_rej_list = list((confluence_signal or {}).get("why_rejected") or [])
         if risk_block_reason:
-            why_rej_list = [risk_block_reason] + why_rej_list
+            why_rej_list = [risk_block_reason] + [x for x in why_rej_list if x != risk_block_reason]
         if not why_rej_list:
             why_rej_list = [final_rsn]
 
+        rej_sig_id = self._next_signal_id(canon, timeframe)
+        ts_et_str = now_et.strftime("%Y-%m-%d %H:%M:%S ET")
+        ts_utc_str = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+        self._record_history({
+            "signal_id": rej_sig_id,
+            "symbol": canon,
+            "timeframe": timeframe,
+            "history_status": "REJECTED" if (is_hard_blocked or risk_block_reason or not has_potential_setup) else "WAITING",
+            "action": "NO SIGNAL",
+            "status_label": status_lbl,
+            "entry_reference": None,
+            "stop_loss": None,
+            "take_profit": None,
+            "confluence_score": (confluence_signal or {}).get("confluence_score"),
+            "eligibility_score": ((confluence_signal or {}).get("trade_eligibility") or {}).get("eligibility_score"),
+            "entry_zone_status": ((confluence_signal or {}).get("entry_zone_validation") or {}).get("status"),
+            "rejection_reasons": list(why_rej_list),
+            "confirmed_candle_ts": int(confirmed_candle_ts or 0),
+            "timestamp_et": ts_et_str,
+            "timestamp_utc": ts_utc_str,
+            "paper_mode": True,
+        })
+
         return {
+            "signal_id": rej_sig_id,
             "action": "NO SIGNAL",
             "status_label": status_lbl,
             "strategy": "--",
@@ -1000,14 +1129,16 @@ class SignalStateManager:
             "reward_pips": None,
             "reward_pips_tp2": None,
             "reward_pips_tp3": None,
-            "confluence_score": None,
-            "grade": None,
+            "confluence_score": (confluence_signal or {}).get("confluence_score"),
+            "trade_eligibility": (confluence_signal or {}).get("trade_eligibility"),
+            "entry_zone_validation": (confluence_signal or {}).get("entry_zone_validation"),
+            "grade": (confluence_signal or {}).get("grade"),
             "confluence_factors": [],
             "why_generated": [],
             "why_rejected": why_rej_list,
             "invalidation_level": None,
-            "timestamp_et": "--",
-            "timestamp_utc": "--",
+            "timestamp_et": ts_et_str,
+            "timestamp_utc": ts_utc_str,
             "is_market_open": True,
             "is_fresh": True,
             "signal_engine_paused": False,
@@ -1024,6 +1155,11 @@ SIGNAL_STATE_MANAGER = SignalStateManager()
 def reset_signal_state(symbol: Optional[str] = None) -> None:
     """Reset persistent signal state across symbols or for a single symbol."""
     SIGNAL_STATE_MANAGER.reset(symbol)
+
+
+def get_signal_history(symbol: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    """Return recorded generated & rejected signals with unique IDs."""
+    return SIGNAL_STATE_MANAGER.get_signal_history(symbol=symbol, limit=limit)
 
 
 def build_auto_signal(
@@ -1266,13 +1402,25 @@ def observe_pair(
         min_rr=min_rr_cfg,
     )
 
+    # Synchronize Card 2 direction with MTF + Institutional Confluence verdict (eliminates NEUTRAL bias while H4/H1 are bullish)
+    mtf_snapshot = confluence_sig.get("mtf") or {}
+    mtf_dom_dir = mtf_snapshot.get("dominant_direction", "NEUTRAL")
+    mtf_htf_dir = mtf_snapshot.get("htf_direction") or mtf_snapshot.get("htf_bias", "NEUTRAL")
+    if mtf_dom_dir in ("BULLISH", "BEARISH"):
+        direction = mtf_dom_dir
+    elif mtf_htf_dir in ("BULLISH", "BEARISH") and direction == "NEUTRAL":
+        direction = mtf_htf_dir
+
     # 3. Market Closed or Stale Data Guard
     if not is_open:
         if offline_data is not None or offline_file is not None:
             market_label = "COMEX Gold Futures (GC=F)" if is_gold else "Spot Forex"
         else:
             market_label = "Twelve Data Spot Gold" if is_gold else "Spot Forex"
+        is_severely_stale = (not is_fresh) and ((now_utc.timestamp() - float(latest_candle.get("timestamp", 0) or 0)) > 7 * 86400)
         reason_msg = f"{market_label} market is closed ({open_reason}). Observation only."
+        if is_severely_stale:
+            reason_msg += f" DATA UNAVAILABLE - SIGNAL ENGINE PAUSED ({freshness_reason})."
         auto_sig = build_auto_signal(
             symbol=canon,
             timeframe=interval,
@@ -1287,23 +1435,36 @@ def observe_pair(
         return {
             "symbol": canon,
             "status": "NO SIGNAL",
+            "feed_status": "DATA UNAVAILABLE - SIGNAL ENGINE PAUSED" if not is_fresh else "MARKET CLOSED",
+            "feed_reliable": bool(is_fresh and data_quality.get("is_reliable", True)),
+            "signal_engine_paused": bool(not is_fresh),
+            "data_quality": data_quality,
             "reason": reason_msg,
+            "why_rejected": [reason_msg],
             "source": source_label,
             "data_freshness": freshness_reason,
             "latest_price": latest_close,
             "indicative_mid": latest_close,
             "indicative_bid": bid,
             "indicative_ask": ask,
+            "spread_pips": spread_pips,
+            "direction": direction,
             "timestamp_et": now_et.strftime("%Y-%m-%d %H:%M:%S ET"),
             "paper_mode": True,
             "disclaimer": disclaimer_text,
             "auto_signal": auto_sig,
             "confluence_signal": confluence_sig,
+            "entry_zone_validation": confluence_sig.get("entry_zone_validation"),
+            "trade_eligibility": confluence_sig.get("trade_eligibility"),
+            "mtf": confluence_sig.get("mtf"),
+            "regime": confluence_sig.get("regime"),
             "smc": confluence_sig.get("components", {}).get("smc"),
             "fibonacci": confluence_sig.get("components", {}).get("fibonacci"),
             "liquidity": confluence_sig.get("components", {}).get("liquidity"),
+            "liquidity_heatmap": (confluence_sig.get("components", {}).get("liquidity") or {}).get("heatmap"),
             "ict": confluence_sig.get("components", {}).get("ict"),
             "divergence": confluence_sig.get("components", {}).get("divergence"),
+            "signal_history": get_signal_history(canon, limit=20),
         }
 
     if not is_fresh:
@@ -1638,6 +1799,10 @@ def observe_pair(
         "conflicting_strategies": confluence_sig.get("conflicting_strategies", []),
         "why_generated": auto_sig.get("why_generated") or confluence_sig.get("why_generated", []),
         "why_rejected": auto_sig.get("why_rejected") or confluence_sig.get("why_rejected", []),
+        "entry_zone_validation": auto_sig.get("entry_zone_validation") or confluence_sig.get("entry_zone_validation"),
+        "trade_eligibility": auto_sig.get("trade_eligibility") or confluence_sig.get("trade_eligibility"),
+        "signal_id": auto_sig.get("signal_id"),
+        "signal_history": get_signal_history(canon, limit=25),
         "paper_simulation": paper_simulation,
         "auto_signal": auto_sig,
         "paper_mode": True,

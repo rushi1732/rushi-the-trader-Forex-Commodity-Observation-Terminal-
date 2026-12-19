@@ -135,19 +135,25 @@ def detect_liquidity_sweeps(
         min_sweep_pips = 1.5
     min_sep = 2 if (n >= 50 and not key_levels) else 1
 
-    # Test recent candles (last 10 candles) for sweep patterns
+    # Compute trailing ATR for sweep displacement confirmation
+    atr_bars = [max(c["high"] - c["low"], 1e-6) for c in candles[-14:]]
+    atr_ref = (sum(atr_bars) / max(1, len(atr_bars))) if atr_bars else 1e-5
+    if atr_ref <= 0:
+        atr_ref = 1e-5
+
+    # Test recent candles (last 10 candles) for sweep patterns & false breakouts
     test_range = range(max(start_idx, n - 10), n)
+    false_breakouts: List[Dict[str, Any]] = []
 
     for i in test_range:
         c = candles[i]
-        c_open = c["open"]
+        c_open = c.get("open", c["close"])
         c_close = c["close"]
         c_high = c["high"]
         c_low = c["low"]
 
-        # Check BSL Sweeps (Bearish Turtle Soup)
-        c_open = c.get("open", c_close)
         c_rng = max(1e-6, c_high - c_low)
+        c_body = abs(c_close - c_open)
         upper_wick_ratio = (c_high - max(c_open, c_close)) / c_rng
         lower_wick_ratio = (min(c_open, c_close) - c_low) / c_rng
 
@@ -158,6 +164,14 @@ def detect_liquidity_sweeps(
                 if c_high > ref_price and c_close < ref_price:
                     sweep_pips = to_pips(symbol, c_high - ref_price)
                     reclaim_confirmed = (upper_wick_ratio >= 0.30) or (c_close < c_open)
+                    # Check displacement confirmation on sweep bar or next 1-3 bars
+                    sweep_bar_disp = (c_close < c_open) and (c_body >= atr_ref * 0.40)
+                    followup_disp = any(
+                        (candles[k]["close"] < candles[k]["open"])
+                        and (candles[k]["close"] <= c_low or (c_close - candles[k]["close"]) >= atr_ref * 0.45)
+                        for k in range(i + 1, min(n, i + 4))
+                    )
+                    displacement_confirmed = bool(sweep_bar_disp or followup_disp)
                     if sweep_pips >= min_sweep_pips:  # meaningful sweep
                         sweeps.append({
                             "type": "BEARISH_BSL_SWEEP",
@@ -166,11 +180,23 @@ def detect_liquidity_sweeps(
                             "high_wick": c_high,
                             "close_price": c_close,
                             "sweep_pips": round(sweep_pips, 1),
+                            "rejection_wick_ratio": round(upper_wick_ratio, 2),
                             "reclaim_confirmed": reclaim_confirmed,
+                            "displacement_confirmed": displacement_confirmed,
+                            "requires_structure_confirmation": True,
+                            "status": "CONFIRMED_RECLAIM_DISPLACED" if (reclaim_confirmed and displacement_confirmed) else "SWEEP_RECLAIM_PENDING_STRUCTURE",
                             "candle_index": i,
                             "timestamp": c.get("timestamp"),
                             "description": f"Buy-Side Liquidity swept by {sweep_pips:.1f} pips at {ref_price} (Stop Hunt / Reclaim)",
                         })
+                        if not displacement_confirmed:
+                            false_breakouts.append({
+                                "type": "FALSE_BULL_BREAKOUT_BSL_SWEEP",
+                                "level": ref_price,
+                                "wick_extreme": c_high,
+                                "close": c_close,
+                                "index": i,
+                            })
 
             # Check SSL Sweeps (Bullish Turtle Soup)
             if lvl["type"] in ("SSL", "EQL", "LOW", "PDL") and lvl["index"] < i - min_sep:
@@ -179,6 +205,13 @@ def detect_liquidity_sweeps(
                 if c_low < ref_price and c_close > ref_price:
                     sweep_pips = to_pips(symbol, ref_price - c_low)
                     reclaim_confirmed = (lower_wick_ratio >= 0.30) or (c_close > c_open)
+                    sweep_bar_disp = (c_close > c_open) and (c_body >= atr_ref * 0.40)
+                    followup_disp = any(
+                        (candles[k]["close"] > candles[k]["open"])
+                        and (candles[k]["close"] >= c_high or (candles[k]["close"] - c_close) >= atr_ref * 0.45)
+                        for k in range(i + 1, min(n, i + 4))
+                    )
+                    displacement_confirmed = bool(sweep_bar_disp or followup_disp)
                     if sweep_pips >= min_sweep_pips:
                         sweeps.append({
                             "type": "BULLISH_SSL_SWEEP",
@@ -187,11 +220,23 @@ def detect_liquidity_sweeps(
                             "low_wick": c_low,
                             "close_price": c_close,
                             "sweep_pips": round(sweep_pips, 1),
+                            "rejection_wick_ratio": round(lower_wick_ratio, 2),
                             "reclaim_confirmed": reclaim_confirmed,
+                            "displacement_confirmed": displacement_confirmed,
+                            "requires_structure_confirmation": True,
+                            "status": "CONFIRMED_RECLAIM_DISPLACED" if (reclaim_confirmed and displacement_confirmed) else "SWEEP_RECLAIM_PENDING_STRUCTURE",
                             "candle_index": i,
                             "timestamp": c.get("timestamp"),
                             "description": f"Sell-Side Liquidity swept by {sweep_pips:.1f} pips at {ref_price} (Stop Hunt / Reclaim)",
                         })
+                        if not displacement_confirmed:
+                            false_breakouts.append({
+                                "type": "FALSE_BEAR_BREAKOUT_SSL_SWEEP",
+                                "level": ref_price,
+                                "wick_extreme": c_low,
+                                "close": c_close,
+                                "index": i,
+                            })
 
     latest_sweep = sweeps[-1] if sweeps else None
     has_bullish = any(s["sentiment"] == "BULLISH" for s in sweeps[-3:])
@@ -202,6 +247,7 @@ def detect_liquidity_sweeps(
         "latest_sweep": latest_sweep,
         "has_bullish_sweep": has_bullish,
         "has_bearish_sweep": has_bearish,
+        "false_breakouts": false_breakouts[-5:],
     }
 
 

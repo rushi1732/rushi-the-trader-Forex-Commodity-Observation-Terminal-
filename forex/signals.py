@@ -31,7 +31,12 @@ from .data import fetch_chart, MAJOR_PAIRS, aggregate_5m_to_15m
 from .backtest import calculate_ema
 from .mtf import analyze_multi_timeframe
 from .regime import detect_market_regime
-from .confluence import evaluate_weighted_strategies, summarize_strategy_conflicts
+from .confluence import (
+    evaluate_weighted_strategies,
+    summarize_strategy_conflicts,
+    validate_entry_zones,
+    evaluate_trade_eligibility,
+)
 
 
 def evaluate_confluence_signal(
@@ -522,44 +527,56 @@ def evaluate_confluence_signal(
         if current_price <= ema21 and abs(current_price - ema9) <= ema_val_buf:
             bearish_entry_zones.append(f"Dynamic Institutional EMA-9/21 Resistance Zone ({ema9:.{decimals}f})")
 
+    # Preserve physical candidate zones for centralized snapshot validation before vetoes filter actionable entries
+    raw_bullish_zones = list(bullish_entry_zones)
+    raw_bearish_zones = list(bearish_entry_zones)
+    bull_blockers: List[str] = []
+    bear_blockers: List[str] = []
+    shared_blockers: List[str] = []
+
     # Hard Trend Filter & Veto check:
     # 1. HARD HTF MACRO TREND VETO:
     # Prohibit blind counter-trend entries when 15m HTF Trend is opposing, UNLESS a verified
-    # Institutional Displacement Reversal forms (displacement CHoCH or confirmed liquidity sweep).
+    # Institutional Displacement Reversal forms (displacement CHoCH or displaced liquidity sweep + reclaim).
     c_last = candles[-1] if candles else {}
     c_rng = max(0.0001, c_last.get("high", 0) - c_last.get("low", 0))
     u_wick = c_last.get("high", 0) - max(c_last.get("open", 0), c_last.get("close", 0))
     l_wick = min(c_last.get("open", 0), c_last.get("close", 0)) - c_last.get("low", 0)
 
     has_bullish_reversal = bool(
-        (latest_choch and latest_choch.get("direction") == "BULLISH" and choch_bars_ago <= 6 and (u_wick / c_rng) < 0.35) or
-        (recent_ssl and (l_wick / c_rng) >= 0.40 and c_last.get("close", 0) > c_last.get("open", 0))
+        (latest_choch and latest_choch.get("direction") == "BULLISH" and choch_bars_ago <= 6 and (u_wick / c_rng) < 0.35 and latest_choch.get("has_displacement", True)) or
+        (recent_ssl and recent_ssl[-1].get("displacement_confirmed", True) and (l_wick / c_rng) >= 0.40 and c_last.get("close", 0) > c_last.get("open", 0))
     )
 
     if htf_bearish and not has_bullish_reversal:
         bullish_entry_zones = []
         bullish_score = min(bullish_score, 25)
-        bullish_factors.append("[HTF TREND VETO] BUY prohibited: 15m HTF Macro Trend is BEARISH (15m EMA-21 < EMA-50). Never buy into macro selloffs.")
+        msg = "[HTF TREND VETO] BUY prohibited: 15m HTF Macro Trend is BEARISH (15m EMA-21 < EMA-50). Never buy into macro selloffs."
+        bullish_factors.append(msg)
+        bull_blockers.append(msg)
 
     has_bearish_reversal = bool(
-        (latest_choch and latest_choch.get("direction") == "BEARISH" and choch_bars_ago <= 6 and (l_wick / c_rng) < 0.35) or
-        (recent_bsl and (u_wick / c_rng) >= 0.40 and c_last.get("close", 0) < c_last.get("open", 0))
+        (latest_choch and latest_choch.get("direction") == "BEARISH" and choch_bars_ago <= 6 and (l_wick / c_rng) < 0.35 and latest_choch.get("has_displacement", True)) or
+        (recent_bsl and recent_bsl[-1].get("displacement_confirmed", True) and (u_wick / c_rng) >= 0.40 and c_last.get("close", 0) < c_last.get("open", 0))
     )
 
     if htf_bullish and not has_bearish_reversal:
         bearish_entry_zones = []
         bearish_score = min(bearish_score, 25)
-        bearish_factors.append("[HTF TREND VETO] SELL prohibited: 15m HTF Macro Trend is BULLISH (15m EMA-21 > EMA-50). Never short into macro rallies.")
+        msg = "[HTF TREND VETO] SELL prohibited: 15m HTF Macro Trend is BULLISH (15m EMA-21 > EMA-50). Never short into macro rallies."
+        bearish_factors.append(msg)
+        bear_blockers.append(msg)
 
     # 2. Local 5m Trend & Momentum Veto:
-    # Counter-trend trades into a 5m cascade are prohibited unless confirmed institutional reversal / CHoCH is present
     has_bullish_choch = bool(
         latest_choch and latest_choch.get("direction") == "BULLISH" and choch_bars_ago <= 8 and (u_wick / c_rng) < 0.40
     )
     if (is_bearish_momentum or trend == "BEARISH") and not has_bullish_choch:
         bullish_entry_zones = []
         bullish_score = min(bullish_score, 30)
-        bullish_factors.append("[TREND VETO] Counter-trend BUY prohibited: Bearish momentum/structure active without confirmed displacement Bullish CHoCH")
+        msg = "[TREND VETO] Counter-trend BUY prohibited: Bearish momentum/structure active without confirmed displacement Bullish CHoCH"
+        bullish_factors.append(msg)
+        bull_blockers.append(msg)
 
     has_bearish_choch = bool(
         latest_choch and latest_choch.get("direction") == "BEARISH" and choch_bars_ago <= 8 and (l_wick / c_rng) < 0.40
@@ -567,65 +584,101 @@ def evaluate_confluence_signal(
     if (is_bullish_momentum or trend == "BULLISH") and not has_bearish_choch:
         bearish_entry_zones = []
         bearish_score = min(bearish_score, 30)
-        bearish_factors.append("[TREND VETO] Counter-trend SELL prohibited: Bullish momentum/structure active without confirmed displacement Bearish CHoCH")
+        msg = "[TREND VETO] Counter-trend SELL prohibited: Bullish momentum/structure active without confirmed displacement Bearish CHoCH"
+        bearish_factors.append(msg)
+        bear_blockers.append(msg)
 
     # 3. Liquidity Trap & Judas Swing Guard:
-    # If recent BSL sweep printed a heavy rejection wick or dumped, block BUY
     has_bsl_dump = bool(recent_bsl and (c_last.get("close", 0) < c_last.get("open", 0) or (u_wick / c_rng) >= 0.35))
     if has_bsl_dump or (c_last.get("close", 0) > c_last.get("open", 0) and (u_wick / c_rng) >= 0.40):
         bullish_entry_zones = []
         bullish_score = min(bullish_score, 30)
-        bullish_factors.append("[LIQUIDITY TRAP GUARD] BUY blocked: Buy-Side Liquidity swept / Heavy upper rejection wick. Risk of institutional dump.")
+        msg = "[LIQUIDITY TRAP GUARD] BUY blocked: Buy-Side Liquidity swept / Heavy upper rejection wick. Risk of institutional dump."
+        bullish_factors.append(msg)
+        bull_blockers.append(msg)
 
-    # If recent SSL sweep printed a heavy lower rejection wick or pumped, block SELL
     has_ssl_pump = bool(recent_ssl and (c_last.get("close", 0) > c_last.get("open", 0) or (l_wick / c_rng) >= 0.35))
     if has_ssl_pump or (c_last.get("close", 0) < c_last.get("open", 0) and (l_wick / c_rng) >= 0.40):
         bearish_entry_zones = []
         bearish_score = min(bearish_score, 30)
-        bearish_factors.append("[LIQUIDITY TRAP GUARD] SELL blocked: Sell-Side Liquidity swept / Heavy lower rejection wick. Risk of institutional rally.")
+        msg = "[LIQUIDITY TRAP GUARD] SELL blocked: Sell-Side Liquidity swept / Heavy lower rejection wick. Risk of institutional rally."
+        bearish_factors.append(msg)
+        bear_blockers.append(msg)
+
+    # 3b. Sweep-Alone Guard: Liquidity Sweep alone must never auto-generate BUY or SELL without structure/displacement
+    if bullish_entry_zones and all("Sweep Zone" in z for z in bullish_entry_zones):
+        sw_bull_ok = bool(
+            (latest_choch and latest_choch.get("direction") == "BULLISH")
+            or (latest_bos and latest_bos.get("direction") == "BULLISH")
+            or (recent_ssl and recent_ssl[-1].get("displacement_confirmed", False) and is_bullish_momentum)
+        )
+        if not sw_bull_ok:
+            bullish_entry_zones = []
+            msg = "[SWEEP GUARD] Liquidity sweep alone cannot generate BUY without market structure or displacement confirmation."
+            bullish_factors.append(msg)
+            bull_blockers.append(msg)
+    if bearish_entry_zones and all("Sweep Zone" in z for z in bearish_entry_zones):
+        sw_bear_ok = bool(
+            (latest_choch and latest_choch.get("direction") == "BEARISH")
+            or (latest_bos and latest_bos.get("direction") == "BEARISH")
+            or (recent_bsl and recent_bsl[-1].get("displacement_confirmed", False) and is_bearish_momentum)
+        )
+        if not sw_bear_ok:
+            bearish_entry_zones = []
+            msg = "[SWEEP GUARD] Liquidity sweep alone cannot generate SELL without market structure or displacement confirmation."
+            bearish_factors.append(msg)
+            bear_blockers.append(msg)
 
     # Opposing Order Block Clearance (Room-to-Run Protection):
-    # Prohibit entering BUY directly into unmitigated Supply Block if ceiling is within immediate collision buffer
     ob_collision_buffer = max(pip_size * 4, min_risk_dist * 0.25)
     if nearest_supply and nearest_supply["bottom"] > current_price:
         dist_to_supply = nearest_supply["bottom"] - current_price
         if dist_to_supply < ob_collision_buffer:
             bullish_entry_zones = []
             bullish_score = min(bullish_score, 40)
-            bullish_factors.append(f"[OB OBSTACLE] BUY blocked: Supply OB at {nearest_supply['bottom']} blocks immediate path")
+            msg = f"[OB OBSTACLE] BUY blocked: Supply OB at {nearest_supply['bottom']} blocks immediate path"
+            bullish_factors.append(msg)
+            bull_blockers.append(msg)
 
-    # Prohibit entering SELL directly into unmitigated Demand Block if floor is within immediate collision buffer
     if nearest_demand and nearest_demand["top"] < current_price:
         dist_to_demand = current_price - nearest_demand["top"]
         if dist_to_demand < ob_collision_buffer:
             bearish_entry_zones = []
             bearish_score = min(bearish_score, 40)
-            bearish_factors.append(f"[OB OBSTACLE] SELL blocked: Demand OB at {nearest_demand['top']} blocks immediate path")
+            msg = f"[OB OBSTACLE] SELL blocked: Demand OB at {nearest_demand['top']} blocks immediate path"
+            bearish_factors.append(msg)
+            bear_blockers.append(msg)
 
     # Candlestick Rejection & Quality Verification:
-    # Protect against entering against massive high-velocity opposite spike bars (> 2.2x average range with > 90% body)
     c_open = c_last.get("open", 0.0)
     c_close = c_last.get("close", 0.0)
     if avg_bar_range > 0 and c_rng > (avg_bar_range * 2.2):
         if c_close < c_open and (c_open - c_close) > (c_rng * 0.90):
             bullish_entry_zones = []
-            bullish_factors.append("[SPIKE GUARD] Waiting for high-velocity downward spike candle to exhaust")
+            msg = "[SPIKE GUARD] Waiting for high-velocity downward spike candle to exhaust"
+            bullish_factors.append(msg)
+            bull_blockers.append(msg)
         if c_close > c_open and (c_close - c_open) > (c_rng * 0.90):
             bearish_entry_zones = []
-            bearish_factors.append("[SPIKE GUARD] Waiting for high-velocity upward spike candle to exhaust")
+            msg = "[SPIKE GUARD] Waiting for high-velocity upward spike candle to exhaust"
+            bearish_factors.append(msg)
+            bear_blockers.append(msg)
 
-    # Candlestick Confirmation & Pressure Verification:
-    # A confirmed BUY requires buying presence - reject strong red dump bars closing near the low
-    if c_close < c_open and (c_open - c_close) >= (c_rng * 0.45) and (l_wick / c_rng) < 0.35:
+    bullish_candle_closed_ok = not (c_close < c_open and (c_open - c_close) >= (c_rng * 0.45) and (l_wick / c_rng) < 0.35)
+    bearish_candle_closed_ok = not (c_close > c_open and (c_close - c_open) >= (c_rng * 0.45) and (u_wick / c_rng) < 0.35)
+    if not bullish_candle_closed_ok:
         bullish_entry_zones = []
         bullish_score = min(bullish_score, 35)
-        bullish_factors.append("[CANDLE GUARD] BUY blocked: Current candle printed a heavy bearish body. Waiting for bullish price rejection.")
+        msg = "[CANDLE GUARD] BUY blocked: Current candle printed a heavy bearish body. Waiting for bullish price rejection."
+        bullish_factors.append(msg)
+        bull_blockers.append(msg)
 
-    # A confirmed SELL requires selling presence - reject strong green pump bars closing near the high
-    if c_close > c_open and (c_close - c_open) >= (c_rng * 0.45) and (u_wick / c_rng) < 0.35:
+    if not bearish_candle_closed_ok:
         bearish_entry_zones = []
         bearish_score = min(bearish_score, 35)
-        bearish_factors.append("[CANDLE GUARD] SELL blocked: Current candle printed a heavy bullish body. Waiting for bearish price rejection.")
+        msg = "[CANDLE GUARD] SELL blocked: Current candle printed a heavy bullish body. Waiting for bearish price rejection."
+        bearish_factors.append(msg)
+        bear_blockers.append(msg)
 
     # Spread Guardrail: For XAU/USD, block automatic signal generation if live spread exceeds 4.5 pips. For BTC, block if > 50.0 pips.
     is_gold = "XAU" in canon
@@ -638,6 +691,7 @@ def evaluate_confluence_signal(
         spread_block_msg = f"[SPREAD GUARD] Signal generation blocked: Live spread ({live_spread_pips:.1f} pips) exceeds 4.5 pips threshold (News Spike Protection)"
         bullish_factors.append(spread_block_msg)
         bearish_factors.append(spread_block_msg)
+        shared_blockers.append(spread_block_msg)
     elif is_btc and live_spread_pips > 50.0:
         bullish_entry_zones = []
         bearish_entry_zones = []
@@ -646,6 +700,7 @@ def evaluate_confluence_signal(
         spread_block_msg = f"[SPREAD GUARD] Signal generation blocked: Live spread ({live_spread_pips:.1f} pips) exceeds 50.0 pips threshold (Crypto Illiquidity Protection)"
         bullish_factors.append(spread_block_msg)
         bearish_factors.append(spread_block_msg)
+        shared_blockers.append(spread_block_msg)
 
     # Abnormal Extreme Volatility Guard
     if regime_data.get("is_abnormal_volatility"):
@@ -659,6 +714,7 @@ def evaluate_confluence_signal(
         )
         bullish_factors.append(vol_msg)
         bearish_factors.append(vol_msg)
+        shared_blockers.append(vol_msg)
 
     # Multi-Timeframe Higher Timeframe (D1/H4) Conflict Guard when long history exists
     if len(candles) >= 60:
@@ -666,11 +722,15 @@ def evaluate_confluence_signal(
         if mtf_htf == "BEARISH" and not has_bullish_reversal and bullish_entry_zones:
             bullish_entry_zones = []
             bullish_score = min(bullish_score, 35)
-            bullish_factors.append("[MTF HTF GUARD] BUY blocked: Higher Timeframe (D1/H4) structure is BEARISH.")
+            msg = "[MTF HTF GUARD] BUY blocked: Higher Timeframe (D1/H4) structure is BEARISH."
+            bullish_factors.append(msg)
+            bull_blockers.append(msg)
         elif mtf_htf == "BULLISH" and not has_bearish_reversal and bearish_entry_zones:
             bearish_entry_zones = []
             bearish_score = min(bearish_score, 35)
-            bearish_factors.append("[MTF HTF GUARD] SELL blocked: Higher Timeframe (D1/H4) structure is BULLISH.")
+            msg = "[MTF HTF GUARD] SELL blocked: Higher Timeframe (D1/H4) structure is BULLISH."
+            bearish_factors.append(msg)
+            bear_blockers.append(msg)
 
     # Institutional Dual-Archetype Precision Engine for 5m Histories (n >= 50)
     # Eliminates low-quality choppy trades and late-trend chasing while anchoring tight structural SLs.
@@ -1065,11 +1125,27 @@ def evaluate_confluence_signal(
 
         strong_rev_disp_bull = body >= avg_bar_range * 0.75 and c_close > c_prev_p["high"]
         strong_rev_disp_bear = (-body) >= avg_bar_range * 0.75 and c_close < c_prev_p["low"]
+        bull_struct_confirm = bool(
+            (latest_choch and latest_choch.get("direction") == "BULLISH")
+            or (latest_bos and latest_bos.get("direction") == "BULLISH")
+            or strong_rev_disp_bull
+        )
+        bear_struct_confirm = bool(
+            (latest_choch and latest_choch.get("direction") == "BEARISH")
+            or (latest_bos and latest_bos.get("direction") == "BEARISH")
+            or strong_rev_disp_bear
+        )
+
+        # Market-regime-aware entry gating (never apply identical rules blindly across regimes)
+        reg_cat = str(regime_data.get("regime_category") or "TRENDING")
+        regime_allows_range = (not regime_data.get("is_ranging")) or (regime_data.get("recommended_min_confluence", 72) <= 75 and len(non_sweep_bull) >= 1)
+        regime_allows_range_bear = (not regime_data.get("is_ranging")) or (regime_data.get("recommended_min_confluence", 72) <= 75 and len(non_sweep_bear) >= 1)
 
         is_bull_sweep_rev = bool(
             market_quality_ok
             and (in_prime_hours or is_btc or sess_gold_ok)
             and sig_ssl_sweep is not None
+            and bull_struct_confirm
             and has_htf_ema_depth
             and bull_candle_ok
             and range_pos60 <= 0.25
@@ -1087,6 +1163,7 @@ def evaluate_confluence_signal(
             market_quality_ok
             and (in_prime_hours or is_btc or sess_gold_ok)
             and sig_bsl_sweep is not None
+            and bear_struct_confirm
             and has_htf_ema_depth
             and bear_candle_ok
             and range_pos60 >= 0.75
@@ -1099,6 +1176,20 @@ def evaluate_confluence_signal(
             and (not full_5m_up or strong_rev_disp_bear)
             and (not strong_15m_up or (range_pos60 >= 0.82 and strong_rev_disp_bear))
         )
+
+        # In RANGING / TRANSITION / BREAKOUT regimes, enforce regime-specific confirmation discipline
+        if reg_cat == "RANGE / CONSOLIDATION":
+            if is_bull_pullback and len(non_sweep_bull) == 0:
+                is_bull_pullback = False
+            if is_bear_pullback and len(non_sweep_bear) == 0:
+                is_bear_pullback = False
+        elif reg_cat == "BREAKOUT":
+            if is_bull_pullback and abs(body) < avg_bar_range * 0.35:
+                is_bull_pullback = False
+                precision_rej_reasons.append("[REGIME FILTER] Breakout requires strong displacement close above structure.")
+            if is_bear_pullback and abs(body) < avg_bar_range * 0.35:
+                is_bear_pullback = False
+                precision_rej_reasons.append("[REGIME FILTER] Breakdown requires strong displacement close below structure.")
 
         mtf_align_val = float(mtf_data.get("alignment_score", 0.0) or 0.0)
         # Synchronize legacy entry zone arrays & confluence factors with verified setups
@@ -1164,7 +1255,35 @@ def evaluate_confluence_signal(
         )
 
     # Regime-adaptive confluence floor: raise requirement in sideways / consolidation regimes
-    score_floor = 60 if regime_data.get("is_ranging") else 50
+    score_floor = int(regime_data.get("recommended_min_confluence") or (72 if regime_data.get("is_ranging") else 50))
+    if not use_precision_engine and not regime_data.get("is_ranging"):
+        score_floor = min(score_floor, 50)
+
+    # Centralized Entry Zone Validation Engine on exact snapshot price (prevents INSIDE vs OUTSIDE contradictions)
+    extra_p_bull = [z[1] for z in p_bull_zones] if use_precision_engine else raw_bullish_zones
+    extra_p_bear = [z[1] for z in p_bear_zones] if use_precision_engine else raw_bearish_zones
+    candle_bull_conf = bool(bull_candle_ok) if use_precision_engine else bullish_candle_closed_ok
+    candle_bear_conf = bool(bear_candle_ok) if use_precision_engine else bearish_candle_closed_ok
+
+    entry_zone_validation = validate_entry_zones(
+        symbol=canon,
+        current_price=current_price,
+        atr=avg_bar_range,
+        decimals=decimals,
+        pip_size=pip_size,
+        smc_data=smc_data,
+        fib_data=fib_data,
+        liq_data=liq_for_weighted,
+        candles_count=len(candles),
+        ema9=ema9,
+        ema21=ema21,
+        is_bullish_momentum=is_bullish_momentum,
+        is_bearish_momentum=is_bearish_momentum,
+        bullish_candle_confirmed=candle_bull_conf,
+        bearish_candle_confirmed=candle_bear_conf,
+        extra_bullish_zones=extra_p_bull,
+        extra_bearish_zones=extra_p_bear,
+    )
 
     in_bullish_entry_zone = len(bullish_entry_zones) > 0
     in_bearish_entry_zone = len(bearish_entry_zones) > 0
@@ -1293,21 +1412,28 @@ def evaluate_confluence_signal(
                 f"[SL RISK GUARD] Setup rejected: structural anchor distance ({to_pips(canon, anchor_dist_chk):.1f}p) exceeds safe cap."
             ] + active_factors
 
-    if confluence_score >= 80:
-        grade = "A+ (Elite Institutional)"
-    elif confluence_score >= 65:
-        grade = "A (High Probability)"
+    # Initial tier classification before Trade Eligibility decouples score from execution validity
+    if signal_side in ("BUY", "SELL"):
+        if confluence_score >= 80:
+            grade = "A+ (Elite Institutional)"
+        elif confluence_score >= 65:
+            grade = "A (High Probability)"
+        else:
+            grade = "B (Valid Confluence)"
+    elif confluence_score >= 65 and entry_zone_validation.get("is_inside_any_zone"):
+        grade = "WAIT (High Confluence - Setup Not Eligible)"
     elif confluence_score >= 50:
-        grade = "B (Valid Confluence)"
+        grade = "WAIT (Awaiting Valid Entry & Confirmation)"
     else:
         grade = "C (Consolidation / Wait)"
 
-    # 4. Construct Execution Plan (Entry, Stop Loss, TP1, TP2, TP3, R:R)
-    entry_price = current_price
+    # 4. Construct Execution Plan (Entry, Stop Loss, TP1=2R, TP2=3.5R, TP3=4.5R)
+    entry_price = round(current_price, decimals)
     stop_loss = 0.0
     take_profit_1 = 0.0
     take_profit_2 = 0.0
     take_profit_3 = 0.0
+    risk_dist = None
     risk_pips = 0.0
     reward_pips_tp1 = 0.0
     reward_pips_tp2 = 0.0
@@ -1316,7 +1442,9 @@ def evaluate_confluence_signal(
     rr_tp2 = 0.0
     rr_tp3 = 0.0
 
-    target_rr1 = max(1.5, float(min_rr or 2.0))
+    target_rr1 = max(2.0, float(min_rr or 2.0)) if (min_rr is None or float(min_rr) >= 2.0) else float(min_rr)
+    if min_rr is None:
+        target_rr1 = 2.0
     if signal_side == "BUY":
         # Anchor Stop Loss strictly below structural low and active Demand / sweep low
         if use_precision_engine and selected_zone_anchor is not None:
@@ -1331,31 +1459,17 @@ def evaluate_confluence_signal(
         stop_loss = round(current_price - risk_dist, decimals)
         risk_pips = round(to_pips(canon, risk_dist), 1)
 
-        # TP1 = target_rr1 R:R from actual entry reference (default 2.0R)
+        # TP1 = 2R, TP2 = 3.5R, TP3 = 4.5R calibrated against tick size and precision
         tp1_dist = risk_dist * target_rr1
         take_profit_1 = round(current_price + tp1_dist, decimals)
         reward_pips_tp1 = round(to_pips(canon, tp1_dist), 1)
         rr_tp1 = round(target_rr1, 2)
 
-        # TP2 = BSL Liquidity pool or Heatmap Magnet or 3.5R
-        hm_bsl = (liq_for_weighted.get("heatmap") or {}).get("hottest_bsl")
-        hm_bsl_p = hm_bsl.get("mid_price") if hm_bsl else None
-        bsl_target = liq_for_weighted.get("bsl_target")
-        chosen_tp2 = next(
-            (p for p in (bsl_target, hm_bsl_p) if p and (p - current_price) >= (risk_dist * 2.5) and (p - current_price) <= (risk_dist * 4.2)),
-            None,
-        )
-        if chosen_tp2:
-            take_profit_2 = round(chosen_tp2, decimals)
-            tp2_dist = take_profit_2 - current_price
-        else:
-            tp2_dist = risk_dist * 3.5
-            take_profit_2 = round(current_price + tp2_dist, decimals)
-
+        tp2_dist = risk_dist * 3.5
+        take_profit_2 = round(current_price + tp2_dist, decimals)
         reward_pips_tp2 = round(to_pips(canon, tp2_dist), 1)
-        rr_tp2 = round(tp2_dist / risk_dist, 2)
+        rr_tp2 = 3.5
 
-        # TP3 = 1:4.5 R:R Macro Swing Runner (450 - 675 pips on Gold)
         tp3_dist = risk_dist * 4.5
         take_profit_3 = round(current_price + tp3_dist, decimals)
         reward_pips_tp3 = round(to_pips(canon, tp3_dist), 1)
@@ -1375,31 +1489,16 @@ def evaluate_confluence_signal(
         stop_loss = round(current_price + risk_dist, decimals)
         risk_pips = round(to_pips(canon, risk_dist), 1)
 
-        # TP1 = target_rr1 R:R from actual entry reference (default 2.0R)
         tp1_dist = risk_dist * target_rr1
         take_profit_1 = round(current_price - tp1_dist, decimals)
         reward_pips_tp1 = round(to_pips(canon, tp1_dist), 1)
         rr_tp1 = round(target_rr1, 2)
 
-        # TP2 = SSL Liquidity pool or Heatmap Magnet or 3.5R
-        hm_ssl = (liq_for_weighted.get("heatmap") or {}).get("hottest_ssl")
-        hm_ssl_p = hm_ssl.get("mid_price") if hm_ssl else None
-        ssl_target = liq_for_weighted.get("ssl_target")
-        chosen_tp2 = next(
-            (p for p in (ssl_target, hm_ssl_p) if p and (current_price - p) >= (risk_dist * 2.5) and (current_price - p) <= (risk_dist * 4.2)),
-            None,
-        )
-        if chosen_tp2:
-            take_profit_2 = round(chosen_tp2, decimals)
-            tp2_dist = current_price - take_profit_2
-        else:
-            tp2_dist = risk_dist * 3.5
-            take_profit_2 = round(current_price - tp2_dist, decimals)
-
+        tp2_dist = risk_dist * 3.5
+        take_profit_2 = round(current_price - tp2_dist, decimals)
         reward_pips_tp2 = round(to_pips(canon, tp2_dist), 1)
-        rr_tp2 = round(tp2_dist / risk_dist, 2)
+        rr_tp2 = 3.5
 
-        # TP3 = 1:4.5 R:R Macro Swing Runner (450 - 675 pips on Gold)
         tp3_dist = risk_dist * 4.5
         take_profit_3 = round(current_price - tp3_dist, decimals)
         reward_pips_tp3 = round(to_pips(canon, tp3_dist), 1)
@@ -1412,6 +1511,7 @@ def evaluate_confluence_signal(
         take_profit_1 = None
         take_profit_2 = None
         take_profit_3 = None
+        risk_dist = None
         risk_pips = None
         reward_pips_tp1 = None
         reward_pips_tp2 = None
@@ -1419,6 +1519,56 @@ def evaluate_confluence_signal(
         rr_tp1 = None
         rr_tp2 = None
         rr_tp3 = None
+
+    # Validate tick-size / spread geometry on generated signal
+    spread_ok = not ((is_gold and live_spread_pips > 4.5) or (is_btc and live_spread_pips > 50.0) or ((not is_gold and not is_btc) and live_spread_pips > 8.0))
+    risk_plan_valid = bool(
+        signal_side in ("BUY", "SELL")
+        and entry_price is not None
+        and stop_loss is not None
+        and take_profit_1 is not None
+        and risk_pips is not None
+        and risk_pips > max(live_spread_pips * 1.5, 1.0)
+        and abs(entry_price - stop_loss) >= pip_size
+    )
+
+    # Pick ONE coherent bias context for why_rejected & eligibility (NEVER mix contradictory BUY & SELL blocks)
+    mtf_dom = mtf_data.get("htf_direction") or mtf_data.get("htf_bias", "NEUTRAL")
+    eval_side_ctx = (
+        signal_side
+        if signal_side in ("BUY", "SELL")
+        else ("BUY" if (mtf_dom == "BULLISH" or (mtf_dom == "NEUTRAL" and bullish_score > bearish_score + 10)) else ("SELL" if (mtf_dom == "BEARISH" or (mtf_dom == "NEUTRAL" and bearish_score > bullish_score + 10)) else "NEUTRAL"))
+    )
+    candle_conf_eval = (
+        candle_bull_conf if eval_side_ctx == "BUY"
+        else (candle_bear_conf if eval_side_ctx == "SELL" else (candle_bull_conf or candle_bear_conf))
+    )
+
+    extra_rej_blockers = list(shared_blockers)
+    if signal_side == "NEUTRAL":
+        if use_precision_engine:
+            extra_rej_blockers.extend(precision_rej_reasons)
+        if eval_side_ctx == "BUY":
+            extra_rej_blockers.extend(bull_blockers)
+        elif eval_side_ctx == "SELL":
+            extra_rej_blockers.extend(bear_blockers)
+        else:
+            extra_rej_blockers.append("[MARKET DIRECTION] Bullish and Bearish MTF cues conflict or market is consolidating.")
+
+    trade_eligibility = evaluate_trade_eligibility(
+        candidate_side=signal_side,
+        confluence_score=confluence_score,
+        required_confluence=score_floor,
+        mtf_data=mtf_data,
+        smc_data=smc_data,
+        liq_data=liq_for_weighted,
+        entry_zone_validation=entry_zone_validation,
+        regime_data=regime_data,
+        candle_confirmed=candle_conf_eval,
+        risk_plan_valid=risk_plan_valid,
+        spread_ok=spread_ok,
+        extra_blockers=extra_rej_blockers,
+    )
 
     # Build structured confirming/conflicting partition & Why Generated / Why Rejected rationale
     target_dir = "BULLISH" if signal_side == "BUY" else ("BEARISH" if signal_side == "SELL" else "NEUTRAL")
@@ -1435,34 +1585,57 @@ def evaluate_confluence_signal(
         if weighted_eval.get("correlation_adjustments"):
             why_generated.append(f"[CORRELATION GUARD] {'; '.join(weighted_eval['correlation_adjustments'])}")
     else:
-        veto_and_guards = [
-            f for f in (bullish_factors + bearish_factors + active_factors)
-            if any(tag in f for tag in ("VETO", "GUARD", "OBSTACLE", "OUTSIDE ENTRY ZONE", "CONFLICT"))
-        ]
-        # Deduplicate while preserving order
         seen_r = set()
-        for r in veto_and_guards:
-            if r not in seen_r:
+        for r in trade_eligibility.get("rejection_reasons") or []:
+            if r and r not in seen_r:
                 seen_r.add(r)
                 why_rejected.append(r)
+        for f in active_factors:
+            if any(tag in f for tag in ("VETO", "GUARD", "OBSTACLE", "CONFLICT")) and f not in seen_r:
+                # Filter out opposite-side noise relative to eval_side_ctx
+                if eval_side_ctx == "BUY" and "SELL blocked" in f or eval_side_ctx == "BUY" and "SELL prohibited" in f:
+                    continue
+                if eval_side_ctx == "SELL" and "BUY blocked" in f or eval_side_ctx == "SELL" and "BUY prohibited" in f:
+                    continue
+                seen_r.add(f)
+                why_rejected.append(f)
         if regime_data.get("is_ranging"):
-            why_rejected.append(
-                f"[REGIME FILTER] {regime_data['regime']} active: raised confluence floor to {score_floor}% to avoid sideways whipsaws."
-            )
+            reg_msg = f"[REGIME FILTER] {regime_data['regime']} active: raised confluence floor to {score_floor}% to avoid sideways whipsaws."
+            if reg_msg not in seen_r:
+                seen_r.add(reg_msg)
+                why_rejected.append(reg_msg)
         for conf_msg in (mtf_data.get("conflicts") or []):
-            why_rejected.append(f"[MTF CONFLICT] {conf_msg}")
-        if not in_bullish_entry_zone and not in_bearish_entry_zone:
-            why_rejected.append("[ENTRY VALIDATION] Price is between valid Demand/Supply/OB/FVG/OTE/Sweep entry zones.")
-        if not why_rejected:
-            why_rejected.append(
-                f"[INSUFFICIENT CONFLUENCE] Score {confluence_score}% below threshold or opposing signals conflicted."
+            cm = f"[MTF CONFLICT] {conf_msg}"
+            if cm not in seen_r:
+                seen_r.add(cm)
+                why_rejected.append(cm)
+        # Ensure ENTRY VALIDATION message strictly agrees with centralized entry_zone_validation!
+        ez_stat = entry_zone_validation["status"]
+        if ez_stat == "OUTSIDE ENTRY ZONE":
+            ez_msg = "[ENTRY VALIDATION] Price is OUTSIDE ENTRY ZONE (between valid Demand/Supply/OB/FVG/OTE levels)."
+        else:
+            ez_msg = (
+                f"[ENTRY VALIDATION] Price is {ez_stat} ({entry_zone_validation.get('primary_zone')}), "
+                f"status={trade_eligibility['status']} (eligibility {trade_eligibility['eligibility_score']}%)."
             )
+        if ez_msg not in seen_r:
+            why_rejected.append(ez_msg)
+
+    # Synchronize top-level is_in_entry_zone strictly with entry_zone_validation snapshot
+    if signal_side == "BUY":
+        final_in_zone = bool(in_bullish_entry_zone or entry_zone_validation.get("inside_bullish_zone"))
+    elif signal_side == "SELL":
+        final_in_zone = bool(in_bearish_entry_zone or entry_zone_validation.get("inside_bearish_zone"))
+    else:
+        final_in_zone = bool(entry_zone_validation.get("is_inside_any_zone"))
 
     return {
         "symbol": canon,
         "action": signal_side,
         "grade": grade,
         "confluence_score": confluence_score,
+        "trade_eligibility": trade_eligibility,
+        "entry_zone_validation": entry_zone_validation,
         "bullish_score": bullish_score,
         "bearish_score": bearish_score,
         "weighted_bullish_score": weighted_eval["weighted_bullish_score"],
@@ -1483,7 +1656,7 @@ def evaluate_confluence_signal(
         "invalidation_level": stop_loss if signal_side in ("BUY", "SELL") else None,
         "signal_expiration_minutes": 90,
         "current_price": current_price,
-        "is_in_entry_zone": (in_bullish_entry_zone if signal_side == "BUY" else (in_bearish_entry_zone if signal_side == "SELL" else (in_bullish_entry_zone or in_bearish_entry_zone))),
+        "is_in_entry_zone": final_in_zone,
         "active_entry_zone": active_entry_zone,
         "bullish_entry_zones": bullish_entry_zones,
         "bearish_entry_zones": bearish_entry_zones,
@@ -1502,6 +1675,8 @@ def evaluate_confluence_signal(
             "rr_ratio_tp2": rr_tp2,
             "rr_ratio_tp3": rr_tp3,
             "priority_target": "TP1 (2.0R Baseline)",
+            "liquidity_target_bsl": liq_for_weighted.get("bsl_target"),
+            "liquidity_target_ssl": liq_for_weighted.get("ssl_target"),
         },
         "confluence_factors": active_factors,
         "components": {

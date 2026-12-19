@@ -23,7 +23,7 @@ from .pricing import calc_spread_prices, execution_price
 from .sizer import size_position
 from .risk import validate_forex_trade
 from .sessions import is_market_open_for_symbol, get_active_sessions, utc_to_et
-from .observe import observe_pair, format_observation_report
+from .observe import observe_pair, format_observation_report, get_signal_history
 from .data import INDICATIVE_DISCLAIMER_GOLD, INDICATIVE_DISCLAIMER_FOREX, MAJOR_PAIRS, fetch_chart, fetch_twelve_data_quote, fetch_twelve_data_chart, load_twelve_data_config
 from .backtest import calculate_ema, run_backtest, compute_paper_performance_summary
 from .signals import evaluate_confluence_signal, scan_all_pairs_confluence
@@ -3703,7 +3703,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             } else {
                 document.getElementById('sessionsDisplay').textContent = (data.active_sessions && data.active_sessions.length > 0) ? data.active_sessions.join(', ') : 'None (Closed)';
             }
-            document.getElementById('biasDisplay').textContent = data.direction || 'NEUTRAL';
+            const mtfBiasObj = data.mtf || (autoSig && autoSig.mtf) || {};
+            const resolvedDir = (mtfBiasObj.dominant_direction && mtfBiasObj.dominant_direction !== 'NEUTRAL')
+                ? mtfBiasObj.dominant_direction
+                : (data.direction && data.direction !== 'NEUTRAL' ? data.direction : (mtfBiasObj.htf_bias || data.direction || 'NEUTRAL'));
+            document.getElementById('biasDisplay').textContent = resolvedDir;
 
             // Automatic Signal Generation Engine Mapping (Synced with Institutional Strategy Matrix)
             const autoSigRaw = data.auto_signal || {};
@@ -3896,9 +3900,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                     elAutoInv.textContent = `${invVal}${expTxt}`;
                 }
             } else {
-                // PAUSED / WAITING FOR ENTRY ZONE / NO SIGNAL
+                // PAUSED / WAITING FOR ENTRY ZONE / NO SIGNAL (synced with centralized Entry Zone & Eligibility snapshot)
                 const statusLbl = autoSig.status_label || '';
-                const isWaiting = !isEnginePaused && (statusLbl.includes('WAITING') || (autoSig.reason && autoSig.reason.toLowerCase().includes('waiting')) || (autoSig.reason && autoSig.reason.includes('Entry Zone')));
+                const ezSnap = data.entry_zone_validation || confSig.entry_zone_validation || (autoSig && autoSig.entry_zone_validation) || {};
+                const eligSnap = data.trade_eligibility || confSig.trade_eligibility || (autoSig && autoSig.trade_eligibility) || {};
+                const isWaiting = !isEnginePaused && (
+                    statusLbl === 'WAITING FOR ENTRY ZONE'
+                    || eligSnap.status === 'WAIT'
+                    || (ezSnap.is_inside_any_zone && eligSnap.status !== 'REJECTED' && statusLbl !== 'NO SIGNAL')
+                );
                 const displayStatus = isEnginePaused ? 'DATA UNAVAILABLE - ENGINE PAUSED' : (isWaiting ? 'WAITING FOR ENTRY ZONE' : 'NO SIGNAL');
 
                 if (autoBadge) {
@@ -3991,6 +4001,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             let grade = 'Grade C (Consolidation / Wait)';
             let factors = [];
 
+            const ezVal = data.entry_zone_validation || confSig.entry_zone_validation || (autoSig && autoSig.entry_zone_validation) || {};
+            const elig = data.trade_eligibility || confSig.trade_eligibility || (autoSig && autoSig.trade_eligibility) || {};
+            const eligPct = elig.eligibility_score !== undefined ? elig.eligibility_score : (isTradeActive ? 100 : Math.min(85, score));
+            const eligStatus = elig.status || (isTradeActive ? 'ELIGIBLE' : 'WAIT');
+
             // Strict Synchronization: Decision Matrix and Card 3 must NEVER contradict each other!
             const isTradeActive = Boolean(autoSig && (autoSig.action === 'BUY' || autoSig.action === 'SELL'));
             if (isTradeActive) {
@@ -3999,7 +4014,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 score = autoSig.confluence_score || confSig.confluence_score || 0;
                 grade = autoSig.grade || confSig.grade || (score >= 80 ? 'Grade A+' : (score >= 65 ? 'Grade A' : 'Grade B'));
                 factors = (autoSig.confluence_factors && autoSig.confluence_factors.length) ? autoSig.confluence_factors : (confSig.confluence_factors || []);
-            } else if (confSig && confSig.action && confSig.action !== 'NEUTRAL') {
+            } else if (confSig && confSig.action && confSig.action !== 'NEUTRAL' && eligStatus === 'ELIGIBLE') {
                 action = confSig.action;
                 score = confSig.confluence_score || 0;
                 grade = confSig.grade || (score >= 80 ? 'Grade A+' : (score >= 65 ? 'Grade A' : 'Grade B'));
@@ -4007,16 +4022,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             } else {
                 action = 'NO SIGNAL';
                 score = confSig.confluence_score !== undefined ? confSig.confluence_score : (autoSig.confluence_score || 0);
-                grade = confSig.grade || 'Grade C (Consolidation / Wait)';
+                grade = confSig.grade || (autoSig && autoSig.grade) || 'Grade C (Consolidation / Wait)';
                 factors = confSig.confluence_factors || autoSig.confluence_factors || [];
             }
 
-            // Update Confluence Badges & Progress Bar
+            // Update Confluence Badges & Separated Trade Eligibility Status
             const badgeEl = document.getElementById('matrixConfluenceBadge');
             const fillEl = document.getElementById('matrixConfluenceFill');
             if (badgeEl) {
-                badgeEl.textContent = `Confluence: ${score}% [${grade}]`;
-                badgeEl.className = score >= 80 ? 'badge badge-green' : (score >= 65 ? 'badge badge-blue' : (score >= 50 ? 'badge badge-amber' : 'badge badge-rose'));
+                badgeEl.textContent = `Confluence: ${score}% | Eligibility: ${eligPct}% [${eligStatus}]`;
+                badgeEl.className = (eligStatus === 'ELIGIBLE' && score >= 80) ? 'badge badge-green' : ((eligStatus === 'ELIGIBLE' || score >= 65) ? 'badge badge-blue' : (score >= 50 ? 'badge badge-amber' : 'badge badge-rose'));
             }
             if (fillEl) {
                 fillEl.style.width = Math.max(5, score) + '%';
@@ -4068,57 +4083,57 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                         `;
                     }
                 } else {
-                    const rawRej = confSig.why_rejected;
+                    const rawRej = (Array.isArray(data.why_rejected) && data.why_rejected.length) ? data.why_rejected : (confSig.why_rejected || (autoSig && autoSig.why_rejected));
                     const confRejText = Array.isArray(rawRej)
                         ? rawRej.map(x => String(x || '').trim()).filter(Boolean).join(' | ')
                         : String(rawRej || '').trim();
                     const rejText = (confRejText || String(autoSig.status_reason || autoSig.reason || '').trim()).trim();
-                    const inEntryZone = Boolean(confSig.is_in_entry_zone);
+                    const ezStatus = ezVal.status || (confSig.is_in_entry_zone ? 'INSIDE ORDER BLOCK' : 'OUTSIDE ENTRY ZONE');
+                    const inEntryZone = ezVal.is_inside_any_zone !== undefined ? Boolean(ezVal.is_inside_any_zone) : Boolean(confSig.is_in_entry_zone);
                     const autoStatusLbl = String(autoSig.status_label || '');
-                    const isWaitingClose = !isTradeActive && (autoStatusLbl === 'WAITING FOR ENTRY ZONE' || (inEntryZone && score >= 50));
+                    const isWaitingClose = !isTradeActive && (autoStatusLbl === 'WAITING FOR ENTRY ZONE' || eligStatus === 'WAIT' || (inEntryZone && score >= 50 && eligStatus !== 'REJECTED'));
                     const safeRejText = rejText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
                     let statusHeadingMarathi = 'प्रतीक्षा करा - संस्थात्मक सेटअप कन्फर्मेशन बाकी';
-                    let statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. सध्या मार्केटमध्ये पुरेसा मल्टी-स्ट्रॅटेजी Confluence नाही किंवा ट्रेंड/सेशन कन्फर्मेशन प्रतीक्षेत आहे.`;
+                    let statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. सध्या मार्केटमध्ये पुरेसा मल्टी-स्ट्रॅटेजी Confluence किंवा Trade Eligibility नाही.`;
                     let ruleMarathi = 'स्पष्ट SMC स्ट्रक्चर, MTF संरेखन आणि 5m कँडल क्लोज कन्फर्मेशन मिळेपर्यंत सिस्टम सुरक्षितपणे NO SIGNAL मोडमध्ये राहील.';
 
                     if (rejText.includes('[SESSION GUARD]')) {
                         statusHeadingMarathi = 'प्रतीक्षा करा - लो लिक्विडिटी सेशन';
-                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. सध्या मार्केट सक्रिय London/NY किंवा उच्च-व्हॉलॅटिलिटी सेशनबाहेर आहे, त्यामुळे खोटे ब्रेकआउट्स टाळण्यासाठी एंट्री थांबवली आहे.`;
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे (${ezStatus}). सध्या मार्केट सक्रिय London/NY किंवा उच्च-व्हॉलॅटिलिटी सेशनबाहेर आहे, त्यामुळे खोटे ब्रेकआउट्स टाळण्यासाठी एंट्री थांबवली आहे.`;
                         ruleMarathi = 'सक्रिय लिक्विडिटी विंडो किंवा 55+ pips विस्तार (expansion) येईपर्यंत सुरक्षित प्रतीक्षा करा.';
-                    } else if (rejText.includes('[CANDLE GUARD]')) {
+                    } else if (rejText.includes('[CANDLE GUARD]') || rejText.includes('[CANDLE CONFIRMATION]')) {
                         statusHeadingMarathi = 'प्रतीक्षा करा - 5m कँडल क्लोज कन्फर्मेशन बाकी';
-                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> हा एन्ट्री झोनमध्ये आहे, परंतु अद्याप मजबूत इम्पल्सिव्ह कँडल क्लोज (Candle Close Confirmation) मिळालेले नाही.`;
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> (${ezStatus}) येथे आहे, परंतु अद्याप मजबूत इम्पल्सिव्ह कँडल क्लोज (Candle Close Confirmation) मिळालेले नाही.`;
                         ruleMarathi = 'केवळ विक-टॅप (Wick-only) वर ट्रेड घेतला जात नाही; वैध कँडल क्लोज झाल्यावरच सिग्नल सक्रिय होईल.';
-                    } else if (rejText.includes('[HTF TREND VETO]') || rejText.includes('[MTF CONSOLIDATION GUARD]')) {
+                    } else if (rejText.includes('[HTF TREND VETO]') || rejText.includes('[MTF CONSOLIDATION GUARD]') || rejText.includes('[MTF CONFLICT]') || rejText.includes('[MTF ALIGNMENT]')) {
                         statusHeadingMarathi = 'प्रतीक्षा करा - हायर टाईमफ्रेम ट्रेंड विरोध (MTF Conflict)';
-                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे, परंतु लोअर टाईमफ्रेम आणि हायर टाईमफ्रेम (H4/H1) ट्रेंडमध्ये एकमत नाही किंवा MTF Bias अस्पष्ट आहे.`;
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> (${ezStatus}) आहे, परंतु टाईमफ्रेम्समध्ये (D1/H4/H1/M15/M5) परस्परविरोधी ट्रेंड असल्यामुळे Trade Eligibility [${eligStatus}] थांबवली आहे.`;
                         ruleMarathi = 'हायर टाईमफ्रेम आणि एंट्री टाईमफ्रेम एकाच दिशेला येईपर्यंत ट्रेड दिला जाणार नाही.';
+                    } else if (inEntryZone) {
+                        statusHeadingMarathi = `एन्ट्री झोन (${ezStatus}) - ${eligStatus === 'REJECTED' ? 'सेटअप नाकारला' : 'कन्फर्मेशन बाकी'}`;
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> हा वैध झोन (<strong>${ezVal.primary_zone || ezStatus}</strong>) मध्ये आहे, परंतु Trade Eligibility सध्या <strong>${eligPct}% [${eligStatus}]</strong> आहे (Confluence: ${score}%).`;
+                        ruleMarathi = 'अंतिम MTF, स्ट्रक्चर आणि कँडल क्लोज कन्फर्मेशन पूर्ण झाल्यावरच SL/TP पातळ्यांसह वैध सिग्नल जारी होईल.';
                     } else if (rejText.includes('[RANGE COMPRESSION GUARD]') || score < 50) {
                         statusHeadingMarathi = 'प्रतीक्षा करा - मार्केट रेंज / कन्सोलिडेशन मध्ये आहे';
-                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. सध्या Confluence फक्त <strong>${score}%</strong> असून मार्केट रेंज/कन्सोलिडेशन मध्ये असल्यामुळे मजबूत संस्थात्मक दिशेची प्रतीक्षा आहे.`;
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> (${ezStatus}) आहे. सध्या Confluence <strong>${score}%</strong> आणि Eligibility <strong>${eligPct}%</strong> असून मार्केट कन्सोलिडेशन मध्ये आहे.`;
                         ruleMarathi = 'कमी Confluence (Consolidation) मध्ये ओव्हरट्रेडिंग व स्टॉप-लॉस टाळण्यासाठी सिस्टम STRICT NO SIGNAL ठेवते.';
-                    } else if (inEntryZone) {
-                        statusHeadingMarathi = 'एन्ट्री झोनमध्ये - कन्फर्मेशनची प्रतीक्षा';
-                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> हा Demand/Supply किंवा FVG एन्ट्री झोनमध्ये आला आहे. 5m कँडल क्लोज व फायनल Confluence तपासणी सुरू आहे.`;
-                        ruleMarathi = 'अंतिम कन्फर्मेशन पूर्ण होताच सर्व SL/TP पातळ्यांसह सिग्नल जारी होईल.';
                     } else {
                         statusHeadingMarathi = 'प्रतीक्षा करा - किंमत अद्याप वैध एन्ट्री झोनमध्ये नाही';
-                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> आहे. किंमत अद्याप स्ट्रॅटेजीनुसार वैध एन्ट्री झोनमध्ये (Demand/Supply Order Block, FVG किंवा OTE) पोहोचलेली नाही.`;
+                        statusExplainMarathi = `चालू भाव <strong>${curPrice ? curPrice.toFixed(decimals) : '--'}</strong> (<strong>${ezStatus}</strong>) आहे. किंमत अद्याप स्ट्रॅटेजीनुसार वैध एन्ट्री झोनमध्ये (Demand/Supply Order Block, FVG किंवा OTE) पोहोचलेली नाही.`;
                         ruleMarathi = `जोपर्यंत लाइव्ह मार्केट प्राईस वैध एन्ट्री झोनमध्ये येत नाही, तोपर्यंत सिस्टम strictly '${isWaitingClose ? 'WAITING FOR ENTRY ZONE' : 'NO SIGNAL'}' स्थितीत राहील.`;
                     }
 
                     const headPrefix = isWaitingClose ? 'WAITING FOR ENTRY ZONE' : 'NO SIGNAL';
                     const safeRejHtml = safeRejText
-                        ? `<br>• <strong>कारण (Engine Reason):</strong> <span style="color:#fda4af;">${safeRejText}</span>`
+                        ? `<br>• <strong>कारण (Rejection / Eligibility Rationale):</strong> <span style="color:#fda4af;">${safeRejText}</span>`
                         : '';
                     box.className = 'decision-box wait-active';
-                    actionEl.innerHTML = `<span class="pulse-dot amber"></span> ${headPrefix} (${statusHeadingMarathi})  -  Confluence: ${score}% [${grade}]`;
+                    actionEl.innerHTML = `<span class="pulse-dot amber"></span> ${headPrefix} (${statusHeadingMarathi})  -  Confluence: ${score}% | Eligibility: ${eligPct}% [${eligStatus}]`;
                     actionEl.style.color = '#fbbf24';
                     summaryEl.innerHTML = `
                         <strong>सध्या काय स्थिती आहे? (Current Status & Strategy Rationale):</strong> ${statusExplainMarathi}<br>
-                        • <strong>SMC स्ट्रक्चर:</strong> ${smc.trend || 'Ranging'} | <strong>झोन:</strong> ${(fib.zone) || 'Equilibrium'} (50% Eq: ${(fib.equilibrium || 0).toFixed(decimals)})${safeRejHtml}<br>
-                        • <strong>ऑर्डर ब्लॉक / FVG:</strong> डिमांड व सप्लाय झोन व ट्रेंड अलाइनमेंटची तपासणी सुरू आहे.<br>
+                        • <strong>Entry Validation:</strong> ${ezStatus} | <strong>SMC:</strong> ${smc.trend || 'Ranging'} | <strong>झोन:</strong> ${(fib.zone) || 'Equilibrium'} (50% Eq: ${(fib.equilibrium || 0).toFixed(decimals)})${safeRejHtml}<br>
                         • <strong>नियम:</strong> ${ruleMarathi}
                     `;
                 }
@@ -4201,12 +4216,22 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 }
             }
             if (elWhyRej) {
-                if (whyRejList.length || conflictingList.length) {
+                const checksObj = (elig && elig.checks) ? elig.checks : null;
+                const gatesHtml = checksObj
+                    ? '<div style="margin-bottom:6px; font-size:10px; display:flex; flex-wrap:wrap; gap:6px;">' +
+                      Object.entries(checksObj).map(([k, v]) => {
+                          const ok = v && v.passed;
+                          const label = k.replace(/_/g, ' ').toUpperCase();
+                          const col = ok ? '#34d399' : '#fb7185';
+                          return `<span style="color:${col}; border:1px solid ${col}44; padding:1px 6px; border-radius:4px;">${label}: ${v ? v.status : 'FAIL'}</span>`;
+                      }).join('') + '</div>'
+                    : '';
+                if (whyRejList.length || conflictingList.length || gatesHtml) {
                     const conflictHtml = conflictingList.length
                         ? `<div style="margin-top:6px; font-size:10px; color:#fcd34d;"><strong>Conflicting Signals (${conflictingList.length}):</strong> ` +
                           conflictingList.map(c => `${c.name || c.label || c.id} [${c.direction || c.bias || 'CONFLICT'}]`).join(' | ') + `</div>`
                         : '';
-                    elWhyRej.innerHTML = (whyRejList.length
+                    elWhyRej.innerHTML = gatesHtml + (whyRejList.length
                         ? '<ul style="margin:0 0 0 16px; padding:0;">' + whyRejList.slice(0, 6).map(x => `<li>${x}</li>`).join('') + '</ul>'
                         : 'No active rejection filters blocking current bias.') + conflictHtml;
                 } else {
@@ -4299,18 +4324,28 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                                 ? `मार्केट लोअर हाय (LH) आणि लोअर लो (LL) तयार करत स्पष्ट डाऊनट्रेंडमध्ये आहे. <strong>${bosStr}</strong> वरील की-सपोर्ट ब्रेक (BOS/CHoCH) झाल्याने संस्थांची आक्रमक विक्री सुरू असल्याचे सिद्ध झाले आहे.`
                                 : `मार्केट सध्या रेंजमध्ये असून हायर हाय किंवा लोअर लो चे स्पष्ट ब्रेकआऊट झालेले नाही. नवीन ट्रेंड दिशेसाठी कन्फर्म BOS किंवा CHoCH ची प्रतीक्षा आहे.`)
                     },
-                    // Strategy 2: Order Blocks & FVG
+                    // Strategy 2: Order Blocks & FVG (Unified Entry Zone Status)
                     {
                         num: '२',
                         title: 'Order Blocks & FVG (Demand / Supply)',
                         statusClass: action === 'BUY' ? 'status-buy' : (action === 'SELL' ? 'status-sell' : 'status-wait'),
-                        badgeHtml: action === 'BUY' ? '<span class="badge badge-green">DEMAND OB MITIGATED</span>' : (action === 'SELL' ? '<span class="badge badge-rose">SUPPLY OB MITIGATED</span>' : '<span class="badge badge-blue">ZONES MAPPED</span>'),
-                        metric: action === 'BUY' ? `Demand: ${dObStr} | FVG: Bullish Imbalance` : (action === 'SELL' ? `Supply: ${sObStr} | FVG: Bearish Imbalance` : `Demand: ${dObStr} | Supply: ${sObStr}`),
+                        badgeHtml: action === 'BUY'
+                            ? '<span class="badge badge-green">DEMAND OB MITIGATED</span>'
+                            : (action === 'SELL'
+                                ? '<span class="badge badge-rose">SUPPLY OB MITIGATED</span>'
+                                : `<span class="badge badge-blue">${ezVal.status || 'OUTSIDE ENTRY ZONE'}</span>`),
+                        metric: action === 'BUY'
+                            ? `Demand: ${dObStr} | FVG: Bullish Imbalance`
+                            : (action === 'SELL'
+                                ? `Supply: ${sObStr} | FVG: Bearish Imbalance`
+                                : `Status: ${ezVal.status || 'OUTSIDE ENTRY ZONE'} | Demand: ${dObStr} | Supply: ${sObStr}`),
                         expl: action === 'BUY'
                             ? `संस्थात्मक बँकर्सच्या अनमिटिगेटेड डिमांड ऑर्डर ब्लॉक (<strong>${dObStr}</strong>) मध्ये किंमत आली असून 5M कँडलला मजबूत बुलिश रिजेक्शन मिळाले आहे. फेअर व्हॅल्यू गॅप (FVG) मधून लिक्विडिटी भरून वर जाण्याचा रस्ता मोकळा झाला आहे.`
                             : (action === 'SELL'
                                 ? `मोठ्या संस्थांच्या अनमिटिगेटेड सप्लाय ऑर्डर ब्लॉक (<strong>${sObStr}</strong>) वरून किंमतीला तीव्र रिजेक्शन मिळाले आहे. वरच्या बाजूचे सर्व बायर्स संपले असून सप्लाय झोनमधून आक्रमक सेल-ऑफ सुरू झाला आहे.`
-                                : `चालू भाव डिमांड व सप्लाय झोनच्या मध्यभागी आहे. संस्थात्मक व्हॉल्यूम मिळण्यासाठी किंमत ऑर्डर ब्लॉक किंवा FVG झोनमध्ये येण्याची प्रतीक्षा आहे.`)
+                                : (ezVal.is_inside_any_zone
+                                    ? `चालू भाव वैध झोनमध्ये (<strong>${ezVal.status}</strong>: ${ezVal.primary_zone || ''}) आहे. MTF संरेखन आणि कँडल क्लोज कन्फर्मेशनची प्रतीक्षा सुरू आहे.`
+                                    : `चालू भाव वैध डिमांड व सप्लाय झोनच्या बाहेर (<strong>OUTSIDE ENTRY ZONE</strong>) आहे. संस्थात्मक व्हॉल्यूम मिळण्यासाठी किंमत ऑर्डर ब्लॉक किंवा FVG झोनमध्ये येण्याची प्रतीक्षा आहे.`))
                     },
                     // Strategy 3: ICT Sessions & Killzones
                     {
@@ -7764,6 +7799,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "min_reward_risk": RISK_CONFIG.get("min_reward_risk", 2.0),
                     "max_signals_per_session": RISK_CONFIG.get("max_signals_per_session", 5),
                     "daily_realized_pnl_usd": _compute_today_paper_pnl(),
+                    "has_active_paper_trade": any(
+                        item.get("status") == "OPEN" and normalize_symbol(item.get("symbol", "")) == canon
+                        for item in PAPER_JOURNAL
+                    ),
                     "paper": True,
                 }
                 obs = observe_pair(
@@ -8086,6 +8125,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "strategy_breakdown": obs.get("strategy_breakdown", []),
                     "why_generated": obs.get("why_generated", []),
                     "why_rejected": obs.get("why_rejected", []),
+                    "entry_zone_validation": obs.get("entry_zone_validation"),
+                    "trade_eligibility": obs.get("trade_eligibility"),
+                    "signal_history": obs.get("signal_history", []),
                     "confirming_strategies": obs.get("confirming_strategies", []),
                     "conflicting_strategies": obs.get("conflicting_strategies", []),
                     "auto_signal": obs.get("auto_signal"),
@@ -8102,6 +8144,23 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 4d. API: Signal Decision History (Generated & Rejected with unique IDs)
+        if path == "/api/signals/history":
+            sym = params.get("symbol", [None])[0]
+            limit = int(params.get("limit", ["50"])[0] or 50)
+            hist = get_signal_history(symbol=sym, limit=limit)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("X-Paper-Trading-Only", "true")
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "symbol": normalize_symbol(sym) if sym else "ALL",
+                "count": len(hist),
+                "history": hist,
+                "paper_mode": True,
+            }).encode("utf-8"))
             return
 
         # 5. API: Historical Strategy Backtest (Range Breakout or 8-Strategy Institutional + Walk-Forward)

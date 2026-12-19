@@ -204,19 +204,33 @@ def evaluate_weighted_strategies(
 
     if sweeps.get("has_bullish_sweep") and not sweeps.get("has_bearish_sweep"):
         reclaim_ok = bool(latest_sw.get("reclaim_confirmed", True))
+        disp_ok = bool(latest_sw.get("displacement_confirmed", True))
+        struct_ok = (s1_dir == "BULLISH")
         s3_dir = "BULLISH"
-        s3_conf = 90 if reclaim_ok else 60
-        s3_status = "CONFIRMED" if reclaim_ok else "SUPPORTING"
+        if reclaim_ok and (disp_ok or struct_ok):
+            s3_conf = 90 if (disp_ok and struct_ok) else 80
+            s3_status = "CONFIRMED" if struct_ok else "SUPPORTING"
+            s3_expl = f"Sell-Side Liquidity (SSL) swept at {latest_sw.get('level_price') or liq_data.get('ssl_target')} with reclaim" + (" & structure alignment." if struct_ok else " (awaiting structure confirmation).")
+        else:
+            s3_conf = 55
+            s3_status = "SUPPORTING"
+            s3_expl = f"SSL sweep detected at {latest_sw.get('level_price') or liq_data.get('ssl_target')}; pending structure & displacement confirmation."
         s3_lvl = latest_sw.get("level_price") or liq_data.get("ssl_target")
-        s3_expl = f"Sell-Side Liquidity (SSL) swept at {s3_lvl} with candle reclaim."
         s3_inv = [f"Invalidation below sweep low wick ({latest_sw.get('low_wick')})"]
     elif sweeps.get("has_bearish_sweep") and not sweeps.get("has_bullish_sweep"):
         reclaim_ok = bool(latest_sw.get("reclaim_confirmed", True))
+        disp_ok = bool(latest_sw.get("displacement_confirmed", True))
+        struct_ok = (s1_dir == "BEARISH")
         s3_dir = "BEARISH"
-        s3_conf = 90 if reclaim_ok else 60
-        s3_status = "CONFIRMED" if reclaim_ok else "SUPPORTING"
+        if reclaim_ok and (disp_ok or struct_ok):
+            s3_conf = 90 if (disp_ok and struct_ok) else 80
+            s3_status = "CONFIRMED" if struct_ok else "SUPPORTING"
+            s3_expl = f"Buy-Side Liquidity (BSL) swept at {latest_sw.get('level_price') or liq_data.get('bsl_target')} with reclaim" + (" & structure alignment." if struct_ok else " (awaiting structure confirmation).")
+        else:
+            s3_conf = 55
+            s3_status = "SUPPORTING"
+            s3_expl = f"BSL sweep detected at {latest_sw.get('level_price') or liq_data.get('bsl_target')}; pending structure & displacement confirmation."
         s3_lvl = latest_sw.get("level_price") or liq_data.get("bsl_target")
-        s3_expl = f"Buy-Side Liquidity (BSL) swept at {s3_lvl} with candle reclaim."
         s3_inv = [f"Invalidation above sweep high wick ({latest_sw.get('high_wick')})"]
 
     strategies.append({
@@ -521,4 +535,316 @@ def summarize_strategy_conflicts(
         "confirming": confirming,
         "conflicting": conflicting,
         "neutral": neutral,
+    }
+
+
+def validate_entry_zones(
+    symbol: str,
+    current_price: float,
+    atr: float,
+    decimals: int,
+    pip_size: float,
+    smc_data: Dict[str, Any],
+    fib_data: Dict[str, Any],
+    liq_data: Dict[str, Any],
+    candles_count: int = 0,
+    ema9: Optional[float] = None,
+    ema21: Optional[float] = None,
+    is_bullish_momentum: bool = False,
+    is_bearish_momentum: bool = False,
+    bullish_candle_confirmed: bool = True,
+    bearish_candle_confirmed: bool = True,
+    extra_bullish_zones: Optional[List[str]] = None,
+    extra_bearish_zones: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Centralized Entry Zone Validation Engine.
+    Evaluates Demand/Supply, validated Order Blocks, validated FVGs, OTE, and confirmed Sweeps
+    against ONE consistent snapshot price. Never classifies the same price as both INSIDE and OUTSIDE.
+    """
+    canon = (symbol or "").upper()
+    is_btc = "BTC" in canon
+    atr_safe = max(pip_size * 2.0, float(atr or 0.0))
+
+    ob_data = (smc_data or {}).get("order_blocks") or {}
+    fvg_data = (smc_data or {}).get("fvgs") or {}
+    struct = (smc_data or {}).get("structure") or {}
+
+    inside_ob = ob_data.get("inside_order_block")
+    if inside_ob and not inside_ob.get("valid", not inside_ob.get("mitigated", False)):
+        inside_ob = None
+    nearest_demand = ob_data.get("nearest_demand")
+    if nearest_demand and not nearest_demand.get("valid", not nearest_demand.get("mitigated", False)):
+        nearest_demand = None
+    nearest_supply = ob_data.get("nearest_supply")
+    if nearest_supply and not nearest_supply.get("valid", not nearest_supply.get("mitigated", False)):
+        nearest_supply = None
+
+    inside_fvg = fvg_data.get("inside_fvg")
+    if inside_fvg and not inside_fvg.get("valid", not inside_fvg.get("filled", False)):
+        inside_fvg = None
+
+    phys_bull: List[Dict[str, str]] = []
+    phys_bear: List[Dict[str, str]] = []
+
+    def _add_z(target: List[Dict[str, str]], ztype: str, label: str, status_tag: str) -> None:
+        if not any(z["label"] == label for z in target):
+            target.append({"type": ztype, "label": label, "status": status_tag})
+
+    # 1. Validated Order Block / Demand & Supply Zone containment
+    if inside_ob:
+        if inside_ob.get("type") == "BULLISH_OB":
+            _add_z(phys_bull, "ORDER_BLOCK", f"Bullish Order Block ({inside_ob['bottom']} - {inside_ob['top']})", "INSIDE ORDER BLOCK")
+        elif inside_ob.get("type") == "BEARISH_OB":
+            _add_z(phys_bear, "ORDER_BLOCK", f"Bearish Order Block ({inside_ob['bottom']} - {inside_ob['top']})", "INSIDE ORDER BLOCK")
+
+    if nearest_demand and nearest_demand["bottom"] <= current_price <= nearest_demand["top"]:
+        _add_z(phys_bull, "DEMAND_ZONE", f"Bullish Demand Zone ({nearest_demand['bottom']} - {nearest_demand['top']})", "INSIDE DEMAND ZONE")
+    if nearest_supply and nearest_supply["bottom"] <= current_price <= nearest_supply["top"]:
+        _add_z(phys_bear, "SUPPLY_ZONE", f"Bearish Supply Zone ({nearest_supply['bottom']} - {nearest_supply['top']})", "INSIDE SUPPLY ZONE")
+
+    ob_mit_buf = max(80.0, current_price * 0.0012) if is_btc else max(pip_size * 5, pip_size * 6.0)
+    if nearest_demand and abs(current_price - nearest_demand["top"]) <= ob_mit_buf:
+        _add_z(phys_bull, "DEMAND_ZONE", f"Bullish Demand Mitigation Zone ({nearest_demand['bottom']:.{decimals}f} - {nearest_demand['top']:.{decimals}f})", "INSIDE DEMAND ZONE")
+    if nearest_supply and abs(current_price - nearest_supply["bottom"]) <= ob_mit_buf:
+        _add_z(phys_bear, "SUPPLY_ZONE", f"Bearish Supply Mitigation Zone ({nearest_supply['bottom']:.{decimals}f} - {nearest_supply['top']:.{decimals}f})", "INSIDE SUPPLY ZONE")
+
+    # 2. Validated Fair Value Gap (FVG) containment
+    if inside_fvg:
+        if inside_fvg.get("type") == "BULLISH_FVG":
+            _add_z(phys_bull, "FVG", f"Bullish FVG Zone ({inside_fvg['bottom']} - {inside_fvg['top']})", "INSIDE FVG")
+        elif inside_fvg.get("type") == "BEARISH_FVG":
+            _add_z(phys_bear, "FVG", f"Bearish FVG Zone ({inside_fvg['bottom']} - {inside_fvg['top']})", "INSIDE FVG")
+
+    # 3. Fibonacci Optimal Trade Entry (OTE 0.618 - 0.786)
+    zone = (fib_data or {}).get("zone", "EQUILIBRIUM")
+    if (fib_data or {}).get("in_ote_zone") and (fib_data or {}).get("levels"):
+        sh_p = float((fib_data.get("swing_high") or {}).get("price", 0.0))
+        sl_p = float((fib_data.get("swing_low") or {}).get("price", 0.0))
+        if candles_count < 50 or (sh_p - sl_p) >= atr_safe * 4.5:
+            ote_top = (fib_data.get("ote_zone") or {}).get("top", 0)
+            ote_bot = (fib_data.get("ote_zone") or {}).get("bottom", 0)
+            ote_rng = f"({min(ote_top, ote_bot):.{decimals}f} - {max(ote_top, ote_bot):.{decimals}f})"
+            if zone == "DISCOUNT":
+                _add_z(phys_bull, "OTE", f"Fibonacci Discount OTE Zone {ote_rng}", "WAITING FOR CONFIRMATION")
+            elif zone == "PREMIUM":
+                _add_z(phys_bear, "OTE", f"Fibonacci Premium OTE Zone {ote_rng}", "WAITING FOR CONFIRMATION")
+
+    # 4. Confirmed Liquidity Sweep Zone (with tight proximity & recent window)
+    sweeps = ((liq_data or {}).get("sweeps") or {}).get("recent_sweeps") or []
+    sw_buf = max(120.0, current_price * 0.0018) if is_btc else max(pip_size * 12, pip_size * 15.0)
+    look_sw_start = max(0, candles_count - 3) if candles_count else 0
+    rec_ssl = [s for s in sweeps if s.get("sentiment") == "BULLISH" and s.get("candle_index", 0) >= look_sw_start]
+    if rec_ssl and abs(current_price - rec_ssl[-1]["level_price"]) <= sw_buf:
+        _add_z(phys_bull, "LIQUIDITY_SWEEP", f"Turtle Soup SSL Sweep Zone at {rec_ssl[-1]['level_price']:.{decimals}f}", "WAITING FOR CONFIRMATION")
+    rec_bsl = [s for s in sweeps if s.get("sentiment") == "BEARISH" and s.get("candle_index", 0) >= look_sw_start]
+    if rec_bsl and abs(current_price - rec_bsl[-1]["level_price"]) <= sw_buf:
+        _add_z(phys_bear, "LIQUIDITY_SWEEP", f"Turtle Soup BSL Sweep Zone at {rec_bsl[-1]['level_price']:.{decimals}f}", "WAITING FOR CONFIRMATION")
+
+    # 5. BOS / CHoCH Retest & Dynamic EMA Value Area
+    latest_bos = struct.get("latest_bos")
+    latest_choch = struct.get("latest_choch")
+    bos_age = (candles_count - 1 - latest_bos.get("broken_at_index", 0)) if (latest_bos and candles_count) else 999
+    choch_age = (candles_count - 1 - latest_choch.get("broken_at_index", 0)) if (latest_choch and candles_count) else 999
+    bos_buf = max(100.0, current_price * 0.0015) if is_btc else max(pip_size * 10, pip_size * 12.0)
+    min_bos_age = 2 if candles_count >= 50 else 0
+    if latest_bos and min_bos_age <= bos_age <= 8 and abs(current_price - latest_bos["price"]) <= bos_buf:
+        if latest_bos.get("direction") == "BULLISH":
+            _add_z(phys_bull, "BOS_RETEST", f"Bullish BOS Retest & Continuation Zone at {latest_bos['price']:.{decimals}f}", "WAITING FOR CONFIRMATION")
+        elif latest_bos.get("direction") == "BEARISH":
+            _add_z(phys_bear, "BOS_RETEST", f"Bearish BOS Retest & Continuation Zone at {latest_bos['price']:.{decimals}f}", "WAITING FOR CONFIRMATION")
+    elif latest_choch and min_bos_age <= choch_age <= 8 and abs(current_price - latest_choch["price"]) <= bos_buf:
+        if latest_choch.get("direction") == "BULLISH":
+            _add_z(phys_bull, "CHOCH_RETEST", f"Bullish CHoCH Retest & Reversal Zone at {latest_choch['price']:.{decimals}f}", "WAITING FOR CONFIRMATION")
+        elif latest_choch.get("direction") == "BEARISH":
+            _add_z(phys_bear, "CHOCH_RETEST", f"Bearish CHoCH Retest & Reversal Zone at {latest_choch['price']:.{decimals}f}", "WAITING FOR CONFIRMATION")
+
+    ema_buf = max(50.0, current_price * 0.0008) if is_btc else max(pip_size * 6, pip_size * 8.0)
+    if is_bullish_momentum and ema9 and ema21 and zone != "PREMIUM":
+        if current_price >= ema21 and abs(current_price - ema9) <= ema_buf:
+            _add_z(phys_bull, "EMA_VALUE", f"Dynamic Institutional EMA-9/21 Support Zone ({ema9:.{decimals}f})", "WAITING FOR CONFIRMATION")
+    elif is_bearish_momentum and ema9 and ema21 and zone != "DISCOUNT":
+        if current_price <= ema21 and abs(current_price - ema9) <= ema_buf:
+            _add_z(phys_bear, "EMA_VALUE", f"Dynamic Institutional EMA-9/21 Resistance Zone ({ema9:.{decimals}f})", "WAITING FOR CONFIRMATION")
+
+    for lbl in (extra_bullish_zones or []):
+        _add_z(phys_bull, "PRECISION_ZONE", lbl, "INSIDE DEMAND ZONE")
+    for lbl in (extra_bearish_zones or []):
+        _add_z(phys_bear, "PRECISION_ZONE", lbl, "INSIDE SUPPLY ZONE")
+
+    in_bull = len(phys_bull) > 0
+    in_bear = len(phys_bear) > 0
+    is_inside_any = in_bull or in_bear
+
+    if not is_inside_any:
+        status = "OUTSIDE ENTRY ZONE"
+        direction = "NEUTRAL"
+        primary = None
+    else:
+        # Prioritize concrete physical zone status matching confirmation state
+        all_candidates = (
+            [(z, "BULLISH", bullish_candle_confirmed) for z in phys_bull]
+            + [(z, "BEARISH", bearish_candle_confirmed) for z in phys_bear]
+        )
+        priority_order = {"ORDER_BLOCK": 1, "FVG": 2, "DEMAND_ZONE": 3, "SUPPLY_ZONE": 3, "PRECISION_ZONE": 4, "OTE": 5, "LIQUIDITY_SWEEP": 6, "BOS_RETEST": 7, "CHOCH_RETEST": 7, "EMA_VALUE": 8}
+        all_candidates.sort(key=lambda item: priority_order.get(item[0]["type"], 99))
+        top_z, top_dir, candle_ok = all_candidates[0]
+        primary = top_z
+        if in_bull and in_bear:
+            direction = "CONFLICT"
+            status = top_z["status"] if candle_ok else "WAITING FOR CONFIRMATION"
+        else:
+            direction = top_dir
+            if top_z["type"] in ("ORDER_BLOCK", "FVG", "DEMAND_ZONE", "SUPPLY_ZONE"):
+                status = top_z["status"] if candle_ok else "WAITING FOR CONFIRMATION"
+            else:
+                status = "WAITING FOR CONFIRMATION"
+
+    return {
+        "status": status,
+        "direction": direction,
+        "is_inside_any_zone": is_inside_any,
+        "inside_bullish_zone": in_bull,
+        "inside_bearish_zone": in_bear,
+        "physical_bullish_zones": [z["label"] for z in phys_bull],
+        "physical_bearish_zones": [z["label"] for z in phys_bear],
+        "primary_zone": primary["label"] if primary else None,
+        "primary_zone_type": primary["type"] if primary else None,
+        "snapshot_price": current_price,
+        "consistency_verified": (status == "OUTSIDE ENTRY ZONE") == (not is_inside_any),
+    }
+
+
+def evaluate_trade_eligibility(
+    candidate_side: str,
+    confluence_score: int,
+    required_confluence: int,
+    mtf_data: Dict[str, Any],
+    smc_data: Dict[str, Any],
+    liq_data: Dict[str, Any],
+    entry_zone_validation: Dict[str, Any],
+    regime_data: Dict[str, Any],
+    candle_confirmed: bool,
+    risk_plan_valid: bool,
+    spread_ok: bool,
+    extra_blockers: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Centralized Trade Eligibility Engine.
+    Strictly decouples Confluence Score (indicator agreement %) from Trade Eligibility (execution validity).
+    A high confluence score (e.g. 72%) never makes a setup eligible if any institutional gate fails.
+    """
+    side_u = (candidate_side or "NEUTRAL").upper()
+    target_dir = "BULLISH" if side_u == "BUY" else ("BEARISH" if side_u == "SELL" else mtf_data.get("dominant_direction", "NEUTRAL"))
+
+    htf_dir = mtf_data.get("htf_direction") or mtf_data.get("htf_bias", "NEUTRAL")
+    align_val = float(mtf_data.get("alignment_score", 0.0) or 0.0)
+    mtf_ok = (target_dir in ("BULLISH", "BEARISH")) and (htf_dir == target_dir or htf_dir == "NEUTRAL") and (align_val >= 45.0)
+    mtf_detail = f"HTF={htf_dir}, Align={align_val:.0f}%, Opposing={','.join(mtf_data.get('opposing_timeframes') or []) or 'None'}"
+
+    struct = (smc_data or {}).get("structure") or {}
+    latest_bos = struct.get("latest_bos") or {}
+    latest_choch = struct.get("latest_choch") or {}
+    struct_dir = struct.get("trend", "NEUTRAL")
+    struct_ok = (
+        target_dir in ("BULLISH", "BEARISH")
+        and (
+            struct_dir == target_dir
+            or latest_bos.get("direction") == target_dir
+            or latest_choch.get("direction") == target_dir
+        )
+    )
+    struct_detail = f"Trend={struct_dir}, BOS={latest_bos.get('type') or 'None'}, CHoCH={latest_choch.get('type') or 'None'}"
+
+    sweeps = (liq_data or {}).get("sweeps") or {}
+    latest_sw = sweeps.get("latest_sweep") or {}
+    hm = (liq_data or {}).get("heatmap") or {}
+    sw_dir_match = (
+        (target_dir == "BULLISH" and sweeps.get("has_bullish_sweep"))
+        or (target_dir == "BEARISH" and sweeps.get("has_bearish_sweep"))
+    )
+    hm_match = (
+        (target_dir == "BULLISH" and hm.get("magnet_bias") == "BULLISH_MAGNET")
+        or (target_dir == "BEARISH" and hm.get("magnet_bias") == "BEARISH_MAGNET")
+    )
+    sw_disp_ok = bool(latest_sw.get("displacement_confirmed", True)) and struct_ok
+    liq_ok = bool((sw_dir_match and sw_disp_ok) or (hm_match and struct_ok))
+    liq_detail = (
+        latest_sw.get("description")
+        if sw_dir_match
+        else (f"Liquidity Magnet={hm.get('magnet_bias', 'NEUTRAL')}, Sweep={'Active' if latest_sw else 'None'}")
+    )
+
+    ez_status = entry_zone_validation.get("status", "OUTSIDE ENTRY ZONE")
+    ez_side_ok = (
+        (target_dir == "BULLISH" and entry_zone_validation.get("inside_bullish_zone"))
+        or (target_dir == "BEARISH" and entry_zone_validation.get("inside_bearish_zone"))
+    )
+    ez_ok = bool(entry_zone_validation.get("is_inside_any_zone") and ez_side_ok)
+    ez_detail = f"{ez_status}" + (f" ({entry_zone_validation.get('primary_zone')})" if entry_zone_validation.get("primary_zone") else "")
+
+    reg_cat = regime_data.get("regime_category") or regime_data.get("regime", "RANGE / CONSOLIDATION")
+    abn_vol = bool(regime_data.get("is_abnormal_volatility"))
+    regime_ok = bool((not abn_vol) and spread_ok)
+    regime_detail = f"{regime_data.get('regime', 'Unknown')} [{reg_cat}] (Vol: {regime_data.get('volatility_condition', 'NORMAL')})"
+
+    checks = {
+        "mtf_alignment": {"passed": mtf_ok, "status": "PASS" if mtf_ok else "FAIL", "detail": mtf_detail},
+        "structure_confirmation": {"passed": struct_ok, "status": "PASS" if struct_ok else "FAIL", "detail": struct_detail},
+        "liquidity_confirmation": {"passed": liq_ok, "status": "PASS" if liq_ok else "FAIL", "detail": liq_detail},
+        "ob_fvg_confirmation": {"passed": ez_ok, "status": "PASS" if ez_ok else "FAIL", "detail": ez_detail},
+        "candle_confirmation": {"passed": bool(candle_confirmed), "status": "PASS" if candle_confirmed else "FAIL", "detail": "Closed candle confirmed" if candle_confirmed else "Missing closed candle confirmation"},
+        "market_regime": {"passed": regime_ok, "status": "PASS" if regime_ok else "FAIL", "detail": regime_detail},
+        "risk_plan": {"passed": bool(risk_plan_valid), "status": "PASS" if risk_plan_valid else "FAIL", "detail": "Valid SL/TP1(2R)/TP2(3.5R)/TP3(4.5R)" if risk_plan_valid else "Incomplete or invalid SL/TP risk plan"},
+    }
+
+    rejections: List[str] = []
+    for r in (extra_blockers or []):
+        if r and r not in rejections:
+            rejections.append(r)
+
+    if not spread_ok:
+        rejections.append("[SPREAD GUARD] Live spread exceeds instrument safety limit.")
+    if abn_vol:
+        rejections.append(f"[VOLATILITY GUARD] Abnormal {regime_data.get('volatility_condition')} volatility detected.")
+    if not mtf_ok:
+        rejections.append(f"[MTF ALIGNMENT] {mtf_detail}")
+    if not ez_ok:
+        if entry_zone_validation.get("is_inside_any_zone"):
+            rejections.append(f"[ENTRY VALIDATION] Zone {entry_zone_validation.get('primary_zone')} does not support {side_u if side_u in ('BUY','SELL') else target_dir} setup.")
+        else:
+            rejections.append("[ENTRY VALIDATION] Price is OUTSIDE ENTRY ZONE (between valid Demand/Supply/OB/FVG/OTE levels).")
+    if not struct_ok:
+        rejections.append(f"[STRUCTURE CONFIRMATION] Missing aligned BOS/CHoCH/MSS ({struct_detail}).")
+    if not candle_confirmed:
+        rejections.append("[CANDLE CONFIRMATION] Waiting for valid candle-close confirmation (wick-only / counter-body rejected).")
+    if confluence_score < required_confluence:
+        rejections.append(f"[CONFLUENCE FLOOR] Confluence {confluence_score}% below regime minimum {required_confluence}%.")
+    if not risk_plan_valid and side_u in ("BUY", "SELL"):
+        rejections.append("[RISK PLAN] SL/TP construction failed structural risk-reward bounds.")
+
+    passed_count = sum(1 for c in checks.values() if c["passed"])
+    raw_elig_pct = int(round((passed_count / len(checks)) * 100))
+
+    has_active_signal = side_u in ("BUY", "SELL") and risk_plan_valid and mtf_ok and ez_ok and candle_confirmed and regime_ok and (confluence_score >= required_confluence)
+    if has_active_signal and not extra_blockers:
+        elig_status = "ELIGIBLE"
+        elig_score = raw_elig_pct
+    elif not regime_ok or (not mtf_ok and mtf_data.get("contradiction_detected")) or confluence_score < 45:
+        elig_status = "REJECTED"
+        elig_score = min(75, raw_elig_pct)
+    else:
+        elig_status = "WAIT" if ez_status == "WAITING FOR CONFIRMATION" or not ez_ok or not candle_confirmed else "REJECTED"
+        elig_score = min(85, raw_elig_pct)
+
+    return {
+        "eligible": bool(elig_status == "ELIGIBLE"),
+        "status": elig_status,
+        "eligibility_score": elig_score,
+        "confluence_score": int(confluence_score),
+        "required_confluence": int(required_confluence),
+        "candidate_direction": side_u if side_u in ("BUY", "SELL") else target_dir,
+        "checks": checks,
+        "final_eligibility": elig_status,
+        "rejection_reasons": rejections,
     }

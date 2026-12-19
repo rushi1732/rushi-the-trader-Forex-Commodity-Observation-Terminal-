@@ -191,8 +191,67 @@ def detect_market_regime(
         "Potential Reversal": "Recent Change of Character (CHoCH) detected. Validate HTF alignment before execution.",
     }
 
+    category_map = {
+        "Strong Bullish Trend": "TRENDING",
+        "Strong Bearish Trend": "TRENDING",
+        "Weak Trend": "TRENDING",
+        "Range / Consolidation": "RANGE / CONSOLIDATION",
+        "High Volatility": "HIGH VOLATILITY",
+        "Low Volatility": "LOW VOLATILITY",
+        "Breakout": "BREAKOUT",
+        "Potential Reversal": "TRANSITION",
+    }
+    regime_category = category_map.get(regime, "RANGE / CONSOLIDATION")
+
+    rule_profiles = {
+        "TRENDING": {
+            "signal_frequency": "NORMAL",
+            "allow_breakout_entries": True,
+            "require_pullback_zone": False,
+            "require_sweep_reclaim": False,
+            "require_displacement_close": False,
+        },
+        "RANGE / CONSOLIDATION": {
+            "signal_frequency": "REDUCED",
+            "allow_breakout_entries": False,
+            "require_pullback_zone": True,
+            "require_sweep_reclaim": True,
+            "require_displacement_close": True,
+        },
+        "HIGH VOLATILITY": {
+            "signal_frequency": "STRICT",
+            "allow_breakout_entries": False,
+            "require_pullback_zone": True,
+            "require_sweep_reclaim": True,
+            "require_displacement_close": True,
+        },
+        "LOW VOLATILITY": {
+            "signal_frequency": "RESTRICTED",
+            "allow_breakout_entries": False,
+            "require_pullback_zone": True,
+            "require_sweep_reclaim": False,
+            "require_displacement_close": True,
+        },
+        "BREAKOUT": {
+            "signal_frequency": "SELECTIVE",
+            "allow_breakout_entries": True,
+            "require_pullback_zone": False,
+            "require_sweep_reclaim": False,
+            "require_displacement_close": True,
+        },
+        "TRANSITION": {
+            "signal_frequency": "STRICT",
+            "allow_breakout_entries": False,
+            "require_pullback_zone": True,
+            "require_sweep_reclaim": True,
+            "require_displacement_close": True,
+        },
+    }
+
     return {
         "regime": regime,
+        "regime_category": regime_category,
+        "regime_rules": rule_profiles.get(regime_category, rule_profiles["RANGE / CONSOLIDATION"]),
         "volatility_condition": vol_condition,
         "direction": direction,
         "efficiency_ratio": efficiency_ratio,

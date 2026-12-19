@@ -25,25 +25,38 @@ def _calc_ema_last(values: List[float], period: int) -> Optional[float]:
     return ema
 
 
+def _normalize_candles_timeline(candles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return chronologically sorted, timestamp-deduplicated OHLCV candles."""
+    by_ts: Dict[int, Dict[str, Any]] = {}
+    for c in candles or []:
+        ts = int(c.get("timestamp") or c.get("time") or 0)
+        if ts <= 0:
+            continue
+        norm = dict(c)
+        norm["timestamp"] = ts
+        norm["time"] = ts
+        by_ts[ts] = norm
+    return [by_ts[t] for t in sorted(by_ts.keys())]
+
+
 def resample_candles(
     candles: List[Dict[str, Any]],
     target_minutes: int,
 ) -> List[Dict[str, Any]]:
     """Aggregate lower-timeframe candles into clock-aligned higher-timeframe bars."""
-    if not candles or target_minutes <= 0:
+    ordered = _normalize_candles_timeline(candles)
+    if not ordered or target_minutes <= 0:
         return []
     bucket_sec = target_minutes * 60
     buckets: Dict[int, List[Dict[str, Any]]] = {}
-    for c in candles:
-        ts = int(c.get("timestamp") or c.get("time") or 0)
-        if ts <= 0:
-            continue
+    for c in ordered:
+        ts = c["timestamp"]
         b_key = (ts // bucket_sec) * bucket_sec
         buckets.setdefault(b_key, []).append(c)
 
     out: List[Dict[str, Any]] = []
     for b_ts in sorted(buckets.keys()):
-        group = buckets[b_ts]
+        group = sorted(buckets[b_ts], key=lambda x: x["timestamp"])
         out.append({
             "timestamp": b_ts,
             "time": b_ts,
@@ -53,6 +66,7 @@ def resample_candles(
             "close": group[-1]["close"],
             "volume": sum(int(x.get("volume") or 0) for x in group),
             "bars_merged": len(group),
+            "last_bar_timestamp": group[-1]["timestamp"],
         })
     return out
 
@@ -189,12 +203,12 @@ def analyze_multi_timeframe(
 ) -> Dict[str, Any]:
     """Build complete D1 -> H4 -> H1 -> M30 -> M15 -> M5 institutional MTF hierarchy."""
     htf_candles = htf_candles or {}
-    c_m5 = htf_candles.get("5m") or candles or []
-    c_m15 = htf_candles.get("15m") or candles_15m or resample_candles(c_m5, 15)
-    c_m30 = htf_candles.get("30m") or resample_candles(c_m5, 30)
-    c_h1 = htf_candles.get("1h") or resample_candles(c_m5, 60)
-    c_h4 = htf_candles.get("4h") or resample_candles(c_h1 if len(c_h1) >= 4 else c_m5, 240)
-    c_d1 = htf_candles.get("1d") or resample_candles(c_h4 if len(c_h4) >= 2 else c_m5, 1440)
+    c_m5 = _normalize_candles_timeline(htf_candles.get("5m") or candles or [])
+    c_m15 = _normalize_candles_timeline(htf_candles.get("15m") or candles_15m) if (htf_candles.get("15m") or candles_15m) else resample_candles(c_m5, 15)
+    c_m30 = _normalize_candles_timeline(htf_candles.get("30m")) if htf_candles.get("30m") else resample_candles(c_m5, 30)
+    c_h1 = _normalize_candles_timeline(htf_candles.get("1h")) if htf_candles.get("1h") else resample_candles(c_m5, 60)
+    c_h4 = _normalize_candles_timeline(htf_candles.get("4h")) if htf_candles.get("4h") else resample_candles(c_h1 if len(c_h1) >= 4 else c_m5, 240)
+    c_d1 = _normalize_candles_timeline(htf_candles.get("1d")) if htf_candles.get("1d") else resample_candles(c_h4 if len(c_h4) >= 2 else c_m5, 1440)
 
     ev_d1 = _evaluate_tf_bias(c_d1, "D1", live_price=live_price)
     ev_h4 = _evaluate_tf_bias(c_h4, "H4", live_price=live_price)
@@ -203,6 +217,13 @@ def analyze_multi_timeframe(
     ev_m15 = _evaluate_tf_bias(c_m15, "M15", live_price=live_price)
     ev_m5 = _evaluate_tf_bias(c_m5, "M5", live_price=live_price)
 
+    tf_series = {"D1": c_d1, "H4": c_h4, "H1": c_h1, "M30": c_m30, "M15": c_m15, "M5": c_m5}
+    tf_evals = {"D1": ev_d1, "H4": ev_h4, "H1": ev_h1, "M30": ev_m30, "M15": ev_m15, "M5": ev_m5}
+    for tf_k, ev in tf_evals.items():
+        bars = tf_series[tf_k]
+        ev["last_timestamp"] = int(bars[-1].get("last_bar_timestamp") or bars[-1].get("timestamp") or 0) if bars else None
+        ev["is_partial"] = (ev["bars_available"] < 5) if tf_k == "D1" else (ev["bars_available"] < 4)
+
     htf_tier = _combine_tier_bias(ev_d1, ev_h4, "HTF")
     # If neither D1 nor H4 has enough bars yet (e.g. short 30-bar fixture), synthesize HTF gracefully from H1/M15
     if ev_d1["bars_available"] < 3 and ev_h4["bars_available"] < 3:
@@ -210,11 +231,17 @@ def analyze_multi_timeframe(
         htf_tier["is_proxy"] = True
     elif ev_d1["bars_available"] < 5 and ev_h4["bars_available"] >= 3:
         # On 300-bar 5m feeds (~25h), D1 only has 2-4 partial UTC-day slices; defer HTF verdict to H4
+        # but preserve disagreement visibility whenever partial D1 explicitly opposes H4.
+        d1_opposes_h4 = (
+            ev_d1["bias"] in ("BULLISH", "BEARISH")
+            and ev_h4["bias"] in ("BULLISH", "BEARISH")
+            and ev_d1["bias"] != ev_h4["bias"]
+        )
         htf_tier = {
             "bias": ev_h4["bias"],
-            "confidence": ev_h4["confidence"],
-            "agreement": True,
-            "primary_source": "H4",
+            "confidence": ev_h4["confidence"] if not d1_opposes_h4 else max(45, ev_h4["confidence"] - 15),
+            "agreement": not d1_opposes_h4,
+            "primary_source": "H4 (D1 Partial)",
             "is_proxy": False,
         }
     else:
@@ -223,36 +250,89 @@ def analyze_multi_timeframe(
     itf_tier = _combine_tier_bias(ev_h1, ev_m30, "ITF")
     etf_tier = _combine_tier_bias(ev_m15, ev_m5, "ETF")
 
-    # Alignment score and dominant direction
+    # Independent per-timeframe weights for genuine MTF alignment scoring (D1..M5)
+    tf_weights = {
+        "D1": 20.0 if ev_d1["bars_available"] >= 5 else (10.0 if ev_d1["bars_available"] >= 2 else 0.0),
+        "H4": 22.0 if ev_h4["bars_available"] >= 2 else 0.0,
+        "H1": 20.0 if ev_h1["bars_available"] >= 2 else 0.0,
+        "M30": 14.0 if ev_m30["bars_available"] >= 2 else 0.0,
+        "M15": 14.0 if ev_m15["bars_available"] >= 2 else 0.0,
+        "M5": 10.0 if ev_m5["bars_available"] >= 2 else 0.0,
+    }
+
+    bull_tf_weight = 0.0
+    bear_tf_weight = 0.0
+    total_active_weight = 0.0
+    for tf_k, ev in tf_evals.items():
+        w = tf_weights[tf_k]
+        if w <= 0:
+            continue
+        total_active_weight += w
+        if ev["bias"] == "BULLISH":
+            bull_tf_weight += w
+        elif ev["bias"] == "BEARISH":
+            bear_tf_weight += w
+
+    # Tier dominance (respects HTF hierarchy while cross-checking all 6 individual TFs)
     tier_weights = [
         ("Higher (D1/H4)", htf_tier, 45.0),
         ("Intermediate (H1/M30)", itf_tier, 30.0),
         ("Entry (M15/M5)", etf_tier, 25.0),
     ]
-
-    bull_weight = 0.0
-    bear_weight = 0.0
+    tier_bull_w = 0.0
+    tier_bear_w = 0.0
     for _, t_info, w in tier_weights:
         scale = max(0.35, t_info["confidence"] / 100.0)
         if t_info["bias"] == "BULLISH":
-            bull_weight += w * scale
+            tier_bull_w += w * scale
         elif t_info["bias"] == "BEARISH":
-            bear_weight += w * scale
+            tier_bear_w += w * scale
 
-    if bull_weight > bear_weight + 10.0:
+    if tier_bull_w > tier_bear_w + 10.0 and bull_tf_weight >= bear_tf_weight:
         dominant = "BULLISH"
-        alignment_score = round(min(100.0, (bull_weight / 100.0) * 100.0), 1)
-    elif bear_weight > bull_weight + 10.0:
+    elif tier_bear_w > tier_bull_w + 10.0 and bear_tf_weight >= bull_tf_weight:
         dominant = "BEARISH"
-        alignment_score = round(min(100.0, (bear_weight / 100.0) * 100.0), 1)
     else:
         dominant = "NEUTRAL"
-        alignment_score = round(max(0.0, 50.0 - abs(bull_weight - bear_weight)), 1)
 
-    # Full-agreement bonus if all active directional tiers match
-    active_biases = [t["bias"] for _, t, _ in tier_weights if t["bias"] in ("BULLISH", "BEARISH")]
-    if len(active_biases) == 3 and len(set(active_biases)) == 1:
-        alignment_score = round(max(alignment_score, 90.0), 1)
+    opposing_tfs: List[str] = []
+    aligned_tfs: List[str] = []
+    neutral_tfs: List[str] = []
+    bull_tfs: List[str] = []
+    bear_tfs: List[str] = []
+    for tf_k, ev in tf_evals.items():
+        if tf_weights[tf_k] <= 0:
+            continue
+        b = ev["bias"]
+        if b == "BULLISH":
+            bull_tfs.append(tf_k)
+        elif b == "BEARISH":
+            bear_tfs.append(tf_k)
+        if b == "NEUTRAL":
+            neutral_tfs.append(tf_k)
+        elif dominant in ("BULLISH", "BEARISH"):
+            if b == dominant:
+                aligned_tfs.append(tf_k)
+            else:
+                opposing_tfs.append(tf_k)
+
+    # When overall dominant bias is NEUTRAL yet active directional TFs oppose each other, record the conflict
+    if dominant == "NEUTRAL" and bull_tfs and bear_tfs:
+        opposing_tfs = list(bear_tfs if len(bull_tfs) >= len(bear_tfs) else bull_tfs)
+        aligned_tfs = list(bull_tfs if len(bull_tfs) >= len(bear_tfs) else bear_tfs)
+
+    # Calculate true alignment_score strictly from actual TF outputs
+    if total_active_weight <= 0:
+        alignment_score = 0.0
+    elif dominant in ("BULLISH", "BEARISH"):
+        agree_w = bull_tf_weight if dominant == "BULLISH" else bear_tf_weight
+        oppose_w = bear_tf_weight if dominant == "BULLISH" else bull_tf_weight
+        agree_pct = (agree_w / total_active_weight) * 100.0
+        oppose_penalty = (oppose_w / total_active_weight) * 35.0
+        alignment_score = round(max(0.0, min(100.0, agree_pct - oppose_penalty)), 1)
+    else:
+        diff_pct = abs(bull_tf_weight - bear_tf_weight) / total_active_weight * 100.0
+        alignment_score = round(max(0.0, min(55.0, 48.0 - diff_pct)), 1)
 
     conflicts: List[str] = []
     if htf_tier["bias"] in ("BULLISH", "BEARISH") and itf_tier["bias"] in ("BULLISH", "BEARISH") and htf_tier["bias"] != itf_tier["bias"]:
@@ -264,7 +344,18 @@ def analyze_multi_timeframe(
             f"Timeframe Conflict: Entry M15/M5 ({etf_tier['bias']}) opposes Higher Timeframe ({htf_tier['bias']})"
         )
     if not htf_tier.get("agreement", True):
-        conflicts.append("Internal Higher Timeframe disagreement between D1 and H4")
+        conflicts.append(f"Internal Higher Timeframe disagreement: D1({ev_d1['bias']}) vs H4({ev_h4['bias']})")
+    if not itf_tier.get("agreement", True):
+        conflicts.append(f"Internal Intermediate disagreement: H1({ev_h1['bias']}) vs M30({ev_m30['bias']})")
+    if not etf_tier.get("agreement", True):
+        conflicts.append(f"Internal Entry TF disagreement: M15({ev_m15['bias']}) vs M5({ev_m5['bias']})")
+
+    # NEVER display >= 90% alignment when ANY active timeframe contradicts or stays NEUTRAL
+    has_contradiction = len(opposing_tfs) > 0 or len(conflicts) > 0
+    if has_contradiction:
+        alignment_score = round(min(alignment_score, 84.0), 1)
+    elif neutral_tfs:
+        alignment_score = round(min(alignment_score, 88.0), 1)
 
     return {
         "symbol": symbol,
@@ -291,18 +382,18 @@ def analyze_multi_timeframe(
             "m15": ev_m15,
             "m5": ev_m5,
         },
-        "timeframes": {
-            "D1": ev_d1,
-            "H4": ev_h4,
-            "H1": ev_h1,
-            "M30": ev_m30,
-            "M15": ev_m15,
-            "M5": ev_m5,
-        },
+        "timeframes": tf_evals,
         "dominant_direction": dominant,
+        "htf_direction": htf_tier["bias"],
+        "itf_direction": itf_tier["bias"],
+        "etf_direction": etf_tier["bias"],
         "alignment_score": alignment_score,
+        "aligned_timeframes": aligned_tfs,
+        "opposing_timeframes": opposing_tfs,
+        "neutral_timeframes": neutral_tfs,
+        "contradiction_detected": has_contradiction,
         "conflicts": conflicts,
-        "has_conflicts": len(conflicts) > 0,
+        "has_conflicts": len(conflicts) > 0 or len(opposing_tfs) > 0,
         "htf_bias": htf_tier["bias"],
         "itf_bias": itf_tier["bias"],
         "etf_bias": etf_tier["bias"],

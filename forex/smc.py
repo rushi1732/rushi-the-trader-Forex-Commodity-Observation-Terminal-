@@ -70,20 +70,23 @@ def detect_market_structure(
     Detects Trend, Break of Structure (BOS), and Change of Character (CHoCH).
     Strict rule: Candle must CLOSE beyond the structural level (wick touches don't count).
     """
-    if len(swings) < 3:
+    highs = [s for s in swings if s["type"] == "HIGH"]
+    lows = [s for s in swings if s["type"] == "LOW"]
+    if len(swings) < 2 or not highs or not lows:
         return {
             "trend": "NEUTRAL",
             "bos": None,
             "choch": None,
+            "mss": None,
             "latest_bos": None,
             "latest_choch": None,
+            "latest_mss": None,
+            "displacement_detected": False,
+            "wick_only_breaks": [],
             "structure_points": [],
             "recent_events": [],
             "swing_labels": [],
         }
-
-    highs = [s for s in swings if s["type"] == "HIGH"]
-    lows = [s for s in swings if s["type"] == "LOW"]
 
     events = []
     current_trend = "NEUTRAL"
@@ -107,60 +110,154 @@ def detect_market_structure(
         else:
             current_trend = "RANGING"
 
-    # Look for BOS / CHoCH in recent candles
+    # Look for BOS / CHoCH / MSS in recent candles using candle-close + displacement discipline
+    atr_samples = [max(c["high"] - c["low"], 1e-6) for c in candles[-14:]] if candles else []
+    atr_ref = (sum(atr_samples) / len(atr_samples)) if atr_samples else 1e-5
+    if atr_ref <= 0:
+        atr_ref = 1e-5
+
     last_bos = None
     last_choch = None
+    last_mss = None
+    wick_only_breaks: List[Dict[str, Any]] = []
+    running_trend = current_trend
 
     # Check the latest swing levels against subsequent candle closes
     if highs and lows:
         latest_sh = highs[-1]
         latest_sl = lows[-1]
+        scan_start = max(latest_sh["index"], latest_sl["index"]) + 1
+        active_sh = latest_sh["price"]
+        active_sl = latest_sl["price"]
 
         # Scan candles after the swing points
-        for i in range(max(latest_sh["index"], latest_sl["index"]) + 1, len(candles)):
+        for i in range(scan_start, len(candles)):
             c = candles[i]
             close = c["close"]
+            open_p = c.get("open", close)
+            high = c["high"]
+            low = c["low"]
+            body = abs(close - open_p)
+            c_rng = max(1e-6, high - low)
+            body_ratio = body / c_rng
+            has_displacement = (body >= atr_ref * 0.30) or (len(candles) < 20 and body_ratio >= 0.40)
 
-            # Bullish Break
-            if close > latest_sh["price"]:
-                event_type = "BOS_BULLISH" if current_trend == "BULLISH" else "CHOCH_BULLISH"
-                evt = {
-                    "type": event_type,
-                    "price": latest_sh["price"],
-                    "broken_at_index": i,
-                    "candle_close": close,
-                    "timestamp": c.get("timestamp"),
-                    "direction": "BULLISH",
-                }
-                events.append(evt)
-                if "CHOCH" in event_type:
-                    last_choch = evt
-                    current_trend = "BULLISH"
-                else:
-                    last_bos = evt
-
-            # Bearish Break
-            if close < latest_sl["price"]:
-                event_type = "BOS_BEARISH" if current_trend == "BEARISH" else "CHOCH_BEARISH"
-                evt = {
-                    "type": event_type,
-                    "price": latest_sl["price"],
-                    "broken_at_index": i,
-                    "candle_close": close,
-                    "timestamp": c.get("timestamp"),
+            # Track wick-only false breakouts above resistance
+            if high > active_sh and close <= active_sh:
+                wick_only_breaks.append({
+                    "type": "WICK_ONLY_BULL_BREAK_REJECTED",
                     "direction": "BEARISH",
-                }
-                events.append(evt)
-                if "CHOCH" in event_type:
-                    last_choch = evt
-                    current_trend = "BEARISH"
+                    "level": round(active_sh, 5),
+                    "wick_high": round(high, 5),
+                    "close": round(close, 5),
+                    "index": i,
+                    "timestamp": c.get("timestamp"),
+                })
+
+            # Track wick-only false breakdowns below support
+            if low < active_sl and close >= active_sl:
+                wick_only_breaks.append({
+                    "type": "WICK_ONLY_BEAR_BREAK_REJECTED",
+                    "direction": "BULLISH",
+                    "level": round(active_sl, 5),
+                    "wick_low": round(low, 5),
+                    "close": round(close, 5),
+                    "index": i,
+                    "timestamp": c.get("timestamp"),
+                })
+
+            # Bullish Close Break (wick touch alone never counts)
+            if close > active_sh and close >= open_p:
+                if running_trend == "BULLISH":
+                    if body_ratio >= 0.20 or (close - active_sh) >= atr_ref * 0.05:
+                        evt = {
+                            "type": "BOS_BULLISH",
+                            "price": active_sh,
+                            "broken_at_index": i,
+                            "candle_close": close,
+                            "timestamp": c.get("timestamp"),
+                            "direction": "BULLISH",
+                            "has_displacement": has_displacement,
+                            "displacement_atr_ratio": round(body / atr_ref, 2),
+                            "candle_closed_beyond": True,
+                        }
+                        events.append(evt)
+                        last_bos = evt
+                        active_sh = high
                 else:
-                    last_bos = evt
+                    # CHoCH / MSS reversal requires real body displacement when transitioning out of BEARISH/RANGING
+                    if has_displacement or (close - active_sh) >= atr_ref * 0.15 or len(candles) < 20:
+                        evt = {
+                            "type": "CHOCH_BULLISH",
+                            "price": active_sh,
+                            "broken_at_index": i,
+                            "candle_close": close,
+                            "timestamp": c.get("timestamp"),
+                            "direction": "BULLISH",
+                            "has_displacement": has_displacement,
+                            "displacement_atr_ratio": round(body / atr_ref, 2),
+                            "candle_closed_beyond": True,
+                            "is_mss": True,
+                        }
+                        events.append(evt)
+                        last_choch = evt
+                        last_mss = evt
+                        running_trend = "BULLISH"
+                        active_sh = high
+
+            # Bearish Close Break
+            elif close < active_sl and close <= open_p:
+                if running_trend == "BEARISH":
+                    if body_ratio >= 0.20 or (active_sl - close) >= atr_ref * 0.05:
+                        evt = {
+                            "type": "BOS_BEARISH",
+                            "price": active_sl,
+                            "broken_at_index": i,
+                            "candle_close": close,
+                            "timestamp": c.get("timestamp"),
+                            "direction": "BEARISH",
+                            "has_displacement": has_displacement,
+                            "displacement_atr_ratio": round(body / atr_ref, 2),
+                            "candle_closed_beyond": True,
+                        }
+                        events.append(evt)
+                        last_bos = evt
+                        active_sl = low
+                else:
+                    if has_displacement or (active_sl - close) >= atr_ref * 0.15 or len(candles) < 20:
+                        evt = {
+                            "type": "CHOCH_BEARISH",
+                            "price": active_sl,
+                            "broken_at_index": i,
+                            "candle_close": close,
+                            "timestamp": c.get("timestamp"),
+                            "direction": "BEARISH",
+                            "has_displacement": has_displacement,
+                            "displacement_atr_ratio": round(body / atr_ref, 2),
+                            "candle_closed_beyond": True,
+                            "is_mss": True,
+                        }
+                        events.append(evt)
+                        last_choch = evt
+                        last_mss = evt
+                        running_trend = "BEARISH"
+                        active_sl = low
+
+        current_trend = running_trend
 
     return {
         "trend": current_trend,
+        "bos": last_bos,
+        "choch": last_choch,
+        "mss": last_mss,
         "latest_bos": last_bos,
         "latest_choch": last_choch,
+        "latest_mss": last_mss,
+        "displacement_detected": bool(
+            (last_bos and last_bos.get("has_displacement"))
+            or (last_choch and last_choch.get("has_displacement"))
+        ),
+        "wick_only_breaks": wick_only_breaks[-5:],
         "recent_events": events[-5:],
         "recent_highs": [h["price"] for h in highs[-3:]],
         "recent_lows": [l["price"] for l in lows[-3:]],
@@ -172,16 +269,20 @@ def detect_order_blocks(
     candles: List[Dict[str, Any]],
     swings: List[Dict[str, Any]],
     lookback_bars: int = 60,
+    current_price: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Identifies institutional Order Blocks (OB):
     - Bullish OB: Last down-close candle before a rapid upward impulsive displacement.
     - Bearish OB: Last up-close candle before a rapid downward impulsive displacement.
-    Tracks whether the Order Block is unmitigated (fresh) or mitigated.
+    Tracks whether the Order Block is unmitigated (fresh) or mitigated and displaced.
     """
     n = len(candles)
     start_idx = max(0, n - lookback_bars)
-    current_price = candles[-1]["close"] if candles else 0.0
+    if current_price is None:
+        current_price = candles[-1]["close"] if candles else 0.0
+    else:
+        current_price = float(current_price)
 
     # Baseline 14-bar ATR reference for institutional displacement validation
     recent_ranges = [abs(c["high"] - c["low"]) for c in candles[-14:]] if candles else []
@@ -220,6 +321,14 @@ def detect_order_blocks(
                             mitigated = True
                             break
 
+                has_disp = disp_up >= atr_ref * 0.90
+                valid_body = body0 >= atr_ref * 0.12
+                is_valid = bool((not mitigated) and has_disp and valid_body)
+                inv_reason = (
+                    "MITIGATED_CLOSE_THROUGH"
+                    if mitigated
+                    else ("INSUFFICIENT_DISPLACEMENT" if not has_disp else ("DOJI_BASE_CANDLE" if not valid_body else None))
+                )
                 order_blocks.append({
                     "type": "BULLISH_OB",
                     "index": i,
@@ -229,9 +338,11 @@ def detect_order_blocks(
                     "timestamp": c0.get("timestamp"),
                     "mitigated": mitigated,
                     "tapped": tapped,
-                    "active": not mitigated,
+                    "active": is_valid,
+                    "valid": is_valid,
+                    "invalid_reason": inv_reason,
                     "impulse_atr_ratio": round(disp_up / atr_ref, 2),
-                    "has_displacement": disp_up >= atr_ref * 0.90,
+                    "has_displacement": has_disp,
                 })
 
         # Bearish Order Block candidate:
@@ -253,6 +364,14 @@ def detect_order_blocks(
                             mitigated = True
                             break
 
+                has_disp = disp_down >= atr_ref * 0.90
+                valid_body = body0 >= atr_ref * 0.12
+                is_valid = bool((not mitigated) and has_disp and valid_body)
+                inv_reason = (
+                    "MITIGATED_CLOSE_THROUGH"
+                    if mitigated
+                    else ("INSUFFICIENT_DISPLACEMENT" if not has_disp else ("DOJI_BASE_CANDLE" if not valid_body else None))
+                )
                 order_blocks.append({
                     "type": "BEARISH_OB",
                     "index": i,
@@ -262,13 +381,16 @@ def detect_order_blocks(
                     "timestamp": c0.get("timestamp"),
                     "mitigated": mitigated,
                     "tapped": tapped,
-                    "active": not mitigated,
+                    "active": is_valid,
+                    "valid": is_valid,
+                    "invalid_reason": inv_reason,
                     "impulse_atr_ratio": round(disp_down / atr_ref, 2),
-                    "has_displacement": disp_down >= atr_ref * 0.90,
+                    "has_displacement": has_disp,
                 })
 
-    active_bullish = [ob for ob in order_blocks if ob["type"] == "BULLISH_OB" and ob["active"]]
-    active_bearish = [ob for ob in order_blocks if ob["type"] == "BEARISH_OB" and ob["active"]]
+    active_bullish = [ob for ob in order_blocks if ob["type"] == "BULLISH_OB" and ob["valid"]]
+    active_bearish = [ob for ob in order_blocks if ob["type"] == "BEARISH_OB" and ob["valid"]]
+    invalid_obs = [ob for ob in order_blocks if not ob["valid"]]
 
     # Nearest active Bullish OB below current price
     nearest_demand = None
@@ -296,6 +418,7 @@ def detect_order_blocks(
 
     return {
         "all_order_blocks": order_blocks[-8:],
+        "invalid_order_blocks": invalid_obs[-6:],
         "active_bullish_ob": active_bullish[-3:],
         "active_bearish_ob": active_bearish[-3:],
         "nearest_demand": nearest_demand,
@@ -309,12 +432,13 @@ def detect_order_blocks(
 def detect_fair_value_gaps(
     candles: List[Dict[str, Any]],
     lookback_bars: int = 50,
+    current_price: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Detects Fair Value Gaps (FVG) / Imbalances:
     - Bullish FVG: Candle 1 High < Candle 3 Low (Gap between candle 1 and 3 wicks).
     - Bearish FVG: Candle 1 Low > Candle 3 High.
-    Tracks whether the FVG is unmitigated (open) or filled.
+    Tracks whether the FVG is unmitigated (open), displaced, or filled.
     """
     n = len(candles)
     if n < 3:
@@ -322,13 +446,17 @@ def detect_fair_value_gaps(
             "all_fvgs": [],
             "active_fvgs": [],
             "validated_fvgs": [],
+            "invalid_fvgs": [],
             "nearest_bullish_fvg": None,
             "nearest_bearish_fvg": None,
             "inside_fvg": None,
         }
 
     start_idx = max(0, n - lookback_bars)
-    current_price = candles[-1]["close"]
+    if current_price is None:
+        current_price = candles[-1]["close"]
+    else:
+        current_price = float(current_price)
 
     # Compute ATR baseline to avoid treating tiny noise gaps as institutional imbalances
     trs = [max(c["high"] - c["low"], 1e-6) for c in candles[-min(15, n):]]
@@ -364,6 +492,8 @@ def detect_fair_value_gaps(
                 "gap_size": round(gap_size, 5),
                 "gap_atr_ratio": round(gap_atr_ratio, 2),
                 "has_displacement": has_displacement,
+                "valid": bool((not filled) and has_displacement),
+                "invalid_reason": "FILLED" if filled else (None if has_displacement else "NO_DISPLACEMENT"),
                 "timestamp": c2.get("timestamp"),
                 "filled": filled,
                 "active": not filled,
@@ -391,15 +521,18 @@ def detect_fair_value_gaps(
                 "gap_size": round(gap_size, 5),
                 "gap_atr_ratio": round(gap_atr_ratio, 2),
                 "has_displacement": has_displacement,
+                "valid": bool((not filled) and has_displacement),
+                "invalid_reason": "FILLED" if filled else (None if has_displacement else "NO_DISPLACEMENT"),
                 "timestamp": c2.get("timestamp"),
                 "filled": filled,
                 "active": not filled,
             })
 
     active_fvgs = [f for f in fvgs if f["active"]]
-    validated_fvgs = [f for f in active_fvgs if f.get("has_displacement")]
-    active_bullish = [f for f in active_fvgs if f["type"] == "BULLISH_FVG"]
-    active_bearish = [f for f in active_fvgs if f["type"] == "BEARISH_FVG"]
+    validated_fvgs = [f for f in active_fvgs if f.get("valid")]
+    invalid_fvgs = [f for f in fvgs if not f.get("valid")]
+    active_bullish = [f for f in validated_fvgs if f["type"] == "BULLISH_FVG"]
+    active_bearish = [f for f in validated_fvgs if f["type"] == "BEARISH_FVG"]
 
     nearest_bullish_fvg = None
     if active_bullish:
@@ -409,16 +542,18 @@ def detect_fair_value_gaps(
     if active_bearish:
         nearest_bearish_fvg = min(active_bearish, key=lambda f: abs(current_price - f["bottom"]))
 
+    # Select freshest validated FVG containing current_price
     inside_fvg = None
-    for f in active_fvgs:
+    for f in reversed(validated_fvgs):
         if f["bottom"] <= current_price <= f["top"]:
             inside_fvg = f
             break
 
     return {
         "all_fvgs": fvgs[-10:],
-        "active_fvgs": active_fvgs[-6:],
+        "active_fvgs": validated_fvgs[-6:],
         "validated_fvgs": validated_fvgs[-6:],
+        "invalid_fvgs": invalid_fvgs[-6:],
         "nearest_bullish_fvg": nearest_bullish_fvg,
         "nearest_bearish_fvg": nearest_bearish_fvg,
         "inside_fvg": inside_fvg,
@@ -477,8 +612,8 @@ def analyze_smc(
 
     swings = find_swings(candles, lookback=lookback)
     structure = detect_market_structure(candles, swings)
-    order_blocks = detect_order_blocks(candles, swings)
-    fvgs = detect_fair_value_gaps(candles)
+    order_blocks = detect_order_blocks(candles, swings, current_price=current_price)
+    fvgs = detect_fair_value_gaps(candles, current_price=current_price)
     ob_fvg_confluences = detect_ob_fvg_confluence(order_blocks, fvgs)
 
     # Dealing range calculation
