@@ -203,6 +203,7 @@ def analyze_multi_timeframe(
 ) -> Dict[str, Any]:
     """Build complete D1 -> H4 -> H1 -> M30 -> M15 -> M5 institutional MTF hierarchy."""
     htf_candles = htf_candles or {}
+    c_m1 = _normalize_candles_timeline(htf_candles.get("1m") or [])
     c_m5 = _normalize_candles_timeline(htf_candles.get("5m") or candles or [])
     c_m15 = _normalize_candles_timeline(htf_candles.get("15m") or candles_15m) if (htf_candles.get("15m") or candles_15m) else resample_candles(c_m5, 15)
     c_m30 = _normalize_candles_timeline(htf_candles.get("30m")) if htf_candles.get("30m") else resample_candles(c_m5, 30)
@@ -210,6 +211,7 @@ def analyze_multi_timeframe(
     c_h4 = _normalize_candles_timeline(htf_candles.get("4h")) if htf_candles.get("4h") else resample_candles(c_h1 if len(c_h1) >= 4 else c_m5, 240)
     c_d1 = _normalize_candles_timeline(htf_candles.get("1d")) if htf_candles.get("1d") else resample_candles(c_h4 if len(c_h4) >= 2 else c_m5, 1440)
 
+    ev_m1 = _evaluate_tf_bias(c_m1, "M1", live_price=live_price) if c_m1 else None
     ev_d1 = _evaluate_tf_bias(c_d1, "D1", live_price=live_price)
     ev_h4 = _evaluate_tf_bias(c_h4, "H4", live_price=live_price)
     ev_h1 = _evaluate_tf_bias(c_h1, "H1", live_price=live_price)
@@ -357,6 +359,21 @@ def analyze_multi_timeframe(
     elif neutral_tfs:
         alignment_score = round(min(alignment_score, 88.0), 1)
 
+    # Intraday alignment (1H + M30 + M15 + M5) so slow partial H4/D1 lags don't obscure clear intraday swings
+    intra_weights = [("H1", ev_h1, 35.0), ("M30", ev_m30, 25.0), ("M15", ev_m15, 25.0), ("M5", ev_m5, 15.0)]
+    intra_bull = sum(w for _, ev, w in intra_weights if ev["bars_available"] >= 2 and ev["bias"] == "BULLISH")
+    intra_bear = sum(w for _, ev, w in intra_weights if ev["bars_available"] >= 2 and ev["bias"] == "BEARISH")
+    intra_tot = sum(w for _, ev, w in intra_weights if ev["bars_available"] >= 2)
+    if intra_tot > 0 and intra_bull > intra_bear + 10.0 and ev_h1["bias"] != "BEARISH":
+        intraday_direction = "BULLISH"
+        intraday_alignment = round((intra_bull / intra_tot) * 100.0, 1)
+    elif intra_tot > 0 and intra_bear > intra_bull + 10.0 and ev_h1["bias"] != "BULLISH":
+        intraday_direction = "BEARISH"
+        intraday_alignment = round((intra_bear / intra_tot) * 100.0, 1)
+    else:
+        intraday_direction = "NEUTRAL"
+        intraday_alignment = round(max(0.0, 50.0 - abs(intra_bull - intra_bear)), 1)
+
     return {
         "symbol": symbol,
         "base_interval": base_interval,
@@ -381,9 +398,13 @@ def analyze_multi_timeframe(
             "source": etf_tier["primary_source"],
             "m15": ev_m15,
             "m5": ev_m5,
+            "m1": ev_m1,
         },
         "timeframes": tf_evals,
+        "m1_context": ev_m1,
         "dominant_direction": dominant,
+        "intraday_direction": intraday_direction,
+        "intraday_alignment_score": intraday_alignment,
         "htf_direction": htf_tier["bias"],
         "itf_direction": itf_tier["bias"],
         "etf_direction": etf_tier["bias"],
@@ -399,6 +420,6 @@ def analyze_multi_timeframe(
         "etf_bias": etf_tier["bias"],
         "summary": (
             f"HTF({htf_tier['bias']}) / ITF({itf_tier['bias']}) / Entry({etf_tier['bias']}) "
-            f"[Alignment: {alignment_score:.0f}%]"
+            f"[Alignment: {alignment_score:.0f}% | Intraday: {intraday_direction} {intraday_alignment:.0f}%]"
         ),
     }

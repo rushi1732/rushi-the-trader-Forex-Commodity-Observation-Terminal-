@@ -16,17 +16,19 @@ from typing import Dict, List, Optional, Any, Tuple
 def find_recent_swing_points(
     candles: List[Dict[str, Any]],
     lookback: int = 5,
+    exclude_forming_bar: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """
-    Find the most recent significant Swing High and Swing Low using a fractal lookback.
-    Returns: (swing_high_dict, swing_low_dict)
+    Find the most recent significant Swing High and Swing Low using a confirmed fractal lookback.
+    Excludes incomplete trailing bars from anchor fallback to prevent intrabar repainting.
     """
     if len(candles) < lookback * 2 + 1:
-        # Fallback to simple min/max if not enough candles
+        # Fallback to completed closed bars when insufficient fractal depth exists
         if not candles:
             return None, None
-        highest_c = max(candles, key=lambda c: c["high"])
-        lowest_c = min(candles, key=lambda c: c["low"])
+        pool = candles[:-1] if (exclude_forming_bar and len(candles) > 2) else candles
+        highest_c = max(pool, key=lambda c: c["high"])
+        lowest_c = min(pool, key=lambda c: c["low"])
         return (
             {"price": highest_c["high"], "index": candles.index(highest_c), "timestamp": highest_c.get("timestamp")},
             {"price": lowest_c["low"], "index": candles.index(lowest_c), "timestamp": lowest_c.get("timestamp")},
@@ -58,16 +60,17 @@ def find_recent_swing_points(
         if is_low:
             swing_lows.append({"price": l, "index": i, "timestamp": candles[i].get("timestamp")})
 
-    # If no swing points found, fallback to max and min of the dataset
+    # If no swing points found, fallback to completed bars (never intrabar bar n-1)
+    fallback_pool = candles[:-1] if (exclude_forming_bar and len(candles) > 2) else candles
     if not swing_highs:
-        highest_c = max(candles, key=lambda c: c["high"])
+        highest_c = max(fallback_pool, key=lambda c: c["high"])
         swing_high = {"price": highest_c["high"], "index": candles.index(highest_c), "timestamp": highest_c.get("timestamp")}
     else:
         swing_high = swing_highs[-1]
 
     if not swing_lows:
-        lowest_c = min(candles, key=lambda c: c["low"])
-        swing_low = {"price": lowest_c["low"], "index": candles.index(lowest_c), "timestamp": lowest_c.get("timestamp")}
+        lowest_c = min(fallback_pool, key=lambda c: c["low"])
+        swing_low = {"price": lowest_c["low"], "index": candles.index(lowest_c), "timestamp": candles[i].get("timestamp") if False else lowest_c.get("timestamp")}
     else:
         swing_low = swing_lows[-1]
 

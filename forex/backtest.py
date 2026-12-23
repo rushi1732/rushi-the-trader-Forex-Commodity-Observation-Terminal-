@@ -12,7 +12,9 @@ from typing import Dict, Any, List, Optional
 import math
 
 from .pairs import normalize_symbol, get_pair_info, to_pips, from_pips
+from .profiles import get_instrument_profile
 from .pricing import execution_price
+from .exit import evaluate_smart_exit
 from .sizer import size_position
 from .data import fetch_chart, fetch_twelve_data_chart
 
@@ -60,8 +62,9 @@ def _session_label_from_timestamp(ts_val: Any) -> str:
 def _summarize_backtest_trades(
     trades: List[Dict[str, Any]],
     max_loss_usd: float,
+    missed_valid_setups: int = 0,
 ) -> Dict[str, Any]:
-    """Compute authentic metrics, expectancy, BUY/SELL, session, and strategy splits."""
+    """Compute authentic metrics, expectancy, 10 institutional KPIs, BUY/SELL, regime, session, and strategy splits."""
     wins = 0
     losses = 0
     gross_profits = 0.0
@@ -70,11 +73,17 @@ def _summarize_backtest_trades(
     peak_pnl = 0.0
     max_drawdown_usd = 0.0
     r_multiples: List[float] = []
+    consec_losses = 0
+    max_consec_losses = 0
+    sl_hit_count = 0
+    delay_vals: List[float] = []
 
     buy_stats = {"trades": 0, "wins": 0, "losses": 0, "pnl_usd": 0.0}
     sell_stats = {"trades": 0, "wins": 0, "losses": 0, "pnl_usd": 0.0}
     session_map: Dict[str, Dict[str, Any]] = {}
     strategy_map: Dict[str, Dict[str, Any]] = {}
+    strategy_type_map: Dict[str, Dict[str, Any]] = {}
+    regime_map: Dict[str, Dict[str, Any]] = {}
 
     for t in trades:
         outcome = t.get("outcome", "")
@@ -82,6 +91,11 @@ def _summarize_backtest_trades(
         risk_amt = max(0.01, float(t.get("risk_usd") or max_loss_usd or 50.0))
         r_mult = pnl / risk_amt
         r_multiples.append(r_mult)
+
+        if isinstance(t.get("entry_delay_bars"), (int, float)):
+            delay_vals.append(float(t["entry_delay_bars"]))
+        if str(t.get("close_reason") or "").upper() == "SL_HIT" or (outcome == "LOSS" and not t.get("close_reason")):
+            sl_hit_count += 1
 
         cumulative_pnl += pnl
         if cumulative_pnl > peak_pnl:
@@ -94,9 +108,13 @@ def _summarize_backtest_trades(
         if is_win:
             wins += 1
             gross_profits += max(0.0, pnl)
+            consec_losses = 0
         else:
             losses += 1
             gross_losses += abs(min(0.0, pnl))
+            consec_losses += 1
+            if consec_losses > max_consec_losses:
+                max_consec_losses = consec_losses
 
         side = str(t.get("side", "BUY")).upper()
         bucket = buy_stats if side == "BUY" else sell_stats
@@ -125,6 +143,24 @@ def _summarize_backtest_trades(
         else:
             st_row["losses"] += 1
 
+        stype = str(t.get("strategy_type") or "TREND")
+        ty_row = strategy_type_map.setdefault(stype, {"trades": 0, "wins": 0, "losses": 0, "pnl_usd": 0.0})
+        ty_row["trades"] += 1
+        ty_row["pnl_usd"] = round(ty_row["pnl_usd"] + pnl, 2)
+        if is_win:
+            ty_row["wins"] += 1
+        else:
+            ty_row["losses"] += 1
+
+        reg_name = str(t.get("regime") or "Unknown")
+        rg_row = regime_map.setdefault(reg_name, {"trades": 0, "wins": 0, "losses": 0, "pnl_usd": 0.0})
+        rg_row["trades"] += 1
+        rg_row["pnl_usd"] = round(rg_row["pnl_usd"] + pnl, 2)
+        if is_win:
+            rg_row["wins"] += 1
+        else:
+            rg_row["losses"] += 1
+
     total_trades = wins + losses
     win_rate = (wins / total_trades * 100.0) if total_trades > 0 else 0.0
     profit_factor = (gross_profits / gross_losses) if gross_losses > 0 else (gross_profits if gross_profits > 0 else 1.0)
@@ -133,13 +169,14 @@ def _summarize_backtest_trades(
     avg_rr = (avg_win / avg_loss) if avg_loss > 0 else (2.0 if wins > 0 else 0.0)
     expectancy_usd = (cumulative_pnl / total_trades) if total_trades > 0 else 0.0
     expectancy_r = (sum(r_multiples) / len(r_multiples)) if r_multiples else 0.0
+    sl_freq = (sl_hit_count / total_trades * 100.0) if total_trades > 0 else 0.0
+    avg_delay = (sum(delay_vals) / len(delay_vals)) if delay_vals else 0.0
 
     for d in (buy_stats, sell_stats):
         d["win_rate_pct"] = round((d["wins"] / d["trades"]) * 100.0, 1) if d["trades"] > 0 else 0.0
-    for d in session_map.values():
-        d["win_rate_pct"] = round((d["wins"] / d["trades"]) * 100.0, 1) if d["trades"] > 0 else 0.0
-    for d in strategy_map.values():
-        d["win_rate_pct"] = round((d["wins"] / d["trades"]) * 100.0, 1) if d["trades"] > 0 else 0.0
+    for mp in (session_map, strategy_map, strategy_type_map, regime_map):
+        for d in mp.values():
+            d["win_rate_pct"] = round((d["wins"] / d["trades"]) * 100.0, 1) if d["trades"] > 0 else 0.0
 
     return {
         "total_trades": total_trades,
@@ -157,10 +194,16 @@ def _summarize_backtest_trades(
         "expectancy_r": round(expectancy_r, 2),
         "max_drawdown_usd": round(max_drawdown_usd, 2),
         "max_drawdown_pct": round((max_drawdown_usd / 5000.0) * 100.0, 2),
+        "max_consecutive_losses": max_consec_losses,
+        "sl_hit_frequency_pct": round(sl_freq, 1),
+        "avg_entry_delay_bars": round(avg_delay, 2),
+        "missed_valid_setups": int(missed_valid_setups),
         "risk_per_trade_usd": max_loss_usd,
         "buy_vs_sell": {"BUY": buy_stats, "SELL": sell_stats},
         "session_breakdown": session_map,
         "strategy_breakdown": strategy_map,
+        "strategy_type_breakdown": strategy_type_map,
+        "regime_breakdown": regime_map,
     }
 
 
@@ -172,19 +215,21 @@ def _simulate_institutional_replay(
     spread_pips: float,
     slippage_pips: float,
     start_idx: int = 35,
+    entry_mode: str = "confirmed",
+    engine_version: str = "upgraded",
+    diagnostics_out: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Bar-by-bar 8-strategy confluence replay with strict no-lookahead slicing."""
+    """Bar-by-bar 8-strategy confluence replay with strict no-lookahead slicing & Smart Exit support."""
     from .signals import evaluate_confluence_signal
 
+    prof = get_instrument_profile(canon)
+    dec = int(prof.get("signal_decimals", 2 if ("XAU" in canon or "BTC" in canon or "JPY" in canon) else 5))
     is_gold = "XAU" in canon
-    is_btc = "BTC" in canon
-    dec = 2 if (is_gold or is_btc or "JPY" in canon) else 5
     trades: List[Dict[str, Any]] = []
     cumulative_pnl = 0.0
     n_candles = len(candles)
     i = max(25, start_idx)
-    span = max(1, n_candles - 1 - i)
-    eval_step = 1 if span <= 320 else max(2, span // 140)
+    missed_valid = 0
 
     while i < n_candles - 1:
         win_start = max(0, i + 1 - 220)
@@ -202,17 +247,26 @@ def _simulate_institutional_replay(
             live_price=c_close,
             live_spread_pips=spread_pips,
             offline_data={"dummy": True},
+            entry_mode=entry_mode,
+            max_risk_usd=max_loss_usd,
         )
         action = sig.get("action")
         if action not in ("BUY", "SELL"):
-            i += eval_step
+            ds = sig.get("dual_scores") or {}
+            b_q = (ds.get("buy") or {}).get("quality")
+            s_q = (ds.get("sell") or {}).get("quality")
+            if b_q in ("VALID SETUP", "HIGH QUALITY") or s_q in ("VALID SETUP", "HIGH QUALITY"):
+                missed_valid += 1
+            i += 1
             continue
 
         plan = sig.get("execution_plan", {})
         stop_price = plan.get("stop_loss")
         target_price = plan.get("take_profit_1")
+        target_price_2 = plan.get("take_profit_2")
+        target_price_3 = plan.get("take_profit_3")
         if not stop_price or not target_price:
-            i += eval_step
+            i += 1
             continue
 
         sim_fill = execution_price(
@@ -222,8 +276,8 @@ def _simulate_institutional_replay(
             spread_pips=spread_pips,
             slippage_pips=slippage_pips,
         )
-        if to_pips(canon, abs(sim_fill - stop_price)) < 3.0:
-            i += eval_step
+        if to_pips(canon, abs(sim_fill - stop_price)) < float(prof.get("min_sl_pips", 3.0) * 0.4):
+            i += 1
             continue
 
         sizing = size_position(
@@ -236,36 +290,106 @@ def _simulate_institutional_replay(
         actual_risk = sizing.get("max_loss_usd", max_loss_usd)
         rr1 = float(plan.get("rr_ratio_tp1") or 2.0)
 
+        # Estimate bar delay from latest structural pivot / sweep if available
+        smc_struct = ((sig.get("components") or {}).get("smc") or {}).get("structure") or {}
+        bos_idx = ((smc_struct.get("latest_bos") or {}).get("index"))
+        entry_delay = max(0, (len(sub) - 1) - int(bos_idx)) if isinstance(bos_idx, (int, float)) else 0
+
         outcome = "OPEN"
+        close_reason = "OPEN"
         exit_bar_idx = i
         exit_price = sim_fill
         exit_time = c_ts
         trade_pnl_usd = 0.0
 
-        for j in range(i + 1, min(i + 65, n_candles)):
-            f_c = candles[j]
-            f_h = f_c["high"]
-            f_l = f_c["low"]
-            f_t = f_c.get("timestamp") or f_c.get("datetime_utc", "N/A")
+        if engine_version == "upgraded":
+            cur_sl = float(stop_price)
+            tp1_booked = False
+            tp2_booked = False
+            total_r_realized = 0.0
+            init_risk_px = max(1e-6, abs(sim_fill - stop_price))
+            max_j = min(i + 80, n_candles)
+            for j in range(i + 1, max_j):
+                f_c = candles[j]
+                f_h = float(f_c["high"])
+                f_l = float(f_c["low"])
+                f_cl = float(f_c["close"])
+                f_t = f_c.get("timestamp") or f_c.get("datetime_utc", "N/A")
+                atr_slice = candles[max(0, j - 13) : j + 1]
+                bar_atr = sum(float(x["high"]) - float(x["low"]) for x in atr_slice) / max(1, len(atr_slice))
+                smart_out = evaluate_smart_exit(
+                    symbol=canon,
+                    side=action,
+                    entry_price=sim_fill,
+                    initial_sl=stop_price,
+                    current_sl=cur_sl,
+                    tp1=target_price,
+                    tp2=target_price_2,
+                    tp3=target_price_3,
+                    bar_high=f_h,
+                    bar_low=f_l,
+                    bar_close=f_cl,
+                    atr=bar_atr,
+                    be_trigger_r=float(prof.get("be_trigger_r", 1.15)),
+                    tp1_booked=tp1_booked,
+                    tp2_booked=tp2_booked,
+                )
+                total_r_realized += float(smart_out.get("realized_r_increment", 0.0) or 0.0)
+                tp1_booked = bool(smart_out.get("tp1_booked", tp1_booked))
+                tp2_booked = bool(smart_out.get("tp2_booked", tp2_booked))
+                if smart_out.get("new_sl") is not None:
+                    cur_sl = float(smart_out["new_sl"])
 
-            if action == "BUY":
-                if f_l <= stop_price:
-                    outcome, exit_bar_idx, exit_price, exit_time = "LOSS", j, stop_price, f_t
-                    trade_pnl_usd = -actual_risk
-                    break
-                elif f_h >= target_price:
-                    outcome, exit_bar_idx, exit_price, exit_time = "WIN", j, target_price, f_t
-                    trade_pnl_usd = actual_risk * rr1
+                if smart_out.get("action") == "CLOSE_ALL":
+                    close_reason = str(smart_out.get("reason", "EXIT"))
+                    exit_bar_idx = j
+                    exit_price = float(smart_out.get("exit_price") or f_cl)
+                    exit_time = f_t
+                    trade_pnl_usd = actual_risk * total_r_realized
+                    if abs(trade_pnl_usd) < 0.05 and not tp1_booked and close_reason in ("BE_OR_TRAIL_STOP", "SL_HIT"):
+                        close_reason = "BE_HIT"
+                    outcome = "WIN" if trade_pnl_usd > 0 else "LOSS"
                     break
             else:
-                if f_h >= stop_price:
-                    outcome, exit_bar_idx, exit_price, exit_time = "LOSS", j, stop_price, f_t
-                    trade_pnl_usd = -actual_risk
-                    break
-                elif f_l <= target_price:
-                    outcome, exit_bar_idx, exit_price, exit_time = "WIN", j, target_price, f_t
-                    trade_pnl_usd = actual_risk * rr1
-                    break
+                # Close out cleanly at end of simulation window if still open (especially if partials already booked)
+                if max_j > i + 1:
+                    f_last = candles[max_j - 1]
+                    f_cl = float(f_last["close"])
+                    f_t = f_last.get("timestamp") or f_last.get("datetime_utc", "N/A")
+                    rem_w = max(0.0, 1.0 - (0.50 if tp1_booked else 0.0) - (0.30 if tp2_booked else 0.0))
+                    close_r = ((f_cl - sim_fill) if action == "BUY" else (sim_fill - f_cl)) / init_risk_px
+                    total_r_realized += rem_w * close_r
+                    trade_pnl_usd = actual_risk * total_r_realized
+                    close_reason = "TP1_PARTIAL_END" if tp1_booked else "WINDOW_END"
+                    exit_bar_idx = max_j - 1
+                    exit_price = f_cl
+                    exit_time = f_t
+                    outcome = "WIN" if trade_pnl_usd > 0 else "LOSS"
+        else:
+            for j in range(i + 1, min(i + 65, n_candles)):
+                f_c = candles[j]
+                f_h = f_c["high"]
+                f_l = f_c["low"]
+                f_t = f_c.get("timestamp") or f_c.get("datetime_utc", "N/A")
+
+                if action == "BUY":
+                    if f_l <= stop_price:
+                        outcome, close_reason, exit_bar_idx, exit_price, exit_time = "LOSS", "SL_HIT", j, stop_price, f_t
+                        trade_pnl_usd = -actual_risk
+                        break
+                    elif f_h >= target_price:
+                        outcome, close_reason, exit_bar_idx, exit_price, exit_time = "WIN", "TP1_HIT", j, target_price, f_t
+                        trade_pnl_usd = actual_risk * rr1
+                        break
+                else:
+                    if f_h >= stop_price:
+                        outcome, close_reason, exit_bar_idx, exit_price, exit_time = "LOSS", "SL_HIT", j, stop_price, f_t
+                        trade_pnl_usd = -actual_risk
+                        break
+                    elif f_l <= target_price:
+                        outcome, close_reason, exit_bar_idx, exit_price, exit_time = "WIN", "TP1_HIT", j, target_price, f_t
+                        trade_pnl_usd = actual_risk * rr1
+                        break
 
         if outcome in ("WIN", "LOSS"):
             cumulative_pnl += trade_pnl_usd
@@ -275,15 +399,19 @@ def _simulate_institutional_replay(
                 "trade_no": len(trades) + 1,
                 "symbol": canon,
                 "side": action,
+                "strategy_type": sig.get("strategy_type") or "TREND",
+                "regime": (sig.get("regime") or {}).get("regime") or "Unknown",
                 "timeframe": interval,
                 "entry_ts": c_ts,
                 "entry_time": entry_dt,
                 "exit_time": exit_dt,
+                "entry_delay_bars": entry_delay,
                 "session": _session_label_from_timestamp(c_ts),
                 "entry_price": round(sim_fill, dec),
                 "stop_price": round(stop_price, dec),
                 "target_price": round(target_price, dec),
                 "exit_price": round(exit_price, dec),
+                "close_reason": close_reason,
                 "lot_size": sizing.get("lot_size", 0.01),
                 "units": sizing.get("units", 1),
                 "unit_label": "oz" if is_gold else "units",
@@ -291,12 +419,14 @@ def _simulate_institutional_replay(
                 "outcome": outcome,
                 "pnl_usd": round(trade_pnl_usd, 2),
                 "cumulative_pnl_usd": round(cumulative_pnl, 2),
-                "strategy": f"8-Strategy Confluence ({sig.get('grade', 'Grade B')})",
+                "strategy": f"{sig.get('strategy_type', 'TREND')} Dual Engine ({sig.get('signal_quality', 'VALID SETUP')})",
             })
             i = exit_bar_idx + 1
         else:
-            i += eval_step
+            i += 1
 
+    if diagnostics_out is not None:
+        diagnostics_out["missed_valid_setups"] = missed_valid
     return trades
 
 
@@ -367,6 +497,8 @@ def run_backtest(
     twelve_data_api_key: Optional[str] = None,
     mode: str = "range_breakout",
     walk_forward: bool = True,
+    entry_mode: str = "confirmed",
+    engine_version: str = "upgraded",
 ) -> Dict[str, Any]:
     """Execute historical bar-by-bar backtest with optional walk-forward out-of-sample split.
 
@@ -437,6 +569,7 @@ def run_backtest(
 
     is_institutional = (mode == "institutional")
     trades: List[Dict[str, Any]] = []
+    bt_diag: Dict[str, Any] = {"missed_valid_setups": 0}
     if is_institutional:
         trades = _simulate_institutional_replay(
             candles=candles,
@@ -445,6 +578,9 @@ def run_backtest(
             max_loss_usd=max_loss_usd,
             spread_pips=spread_pips,
             slippage_pips=slippage_pips,
+            entry_mode=entry_mode,
+            engine_version=engine_version,
+            diagnostics_out=bt_diag,
         )
     else:
         cumulative_pnl = 0.0
@@ -596,7 +732,7 @@ def run_backtest(
             else:
                 i += 1
 
-    metrics_obj = _summarize_backtest_trades(trades, max_loss_usd)
+    metrics_obj = _summarize_backtest_trades(trades, max_loss_usd, missed_valid_setups=int(bt_diag.get("missed_valid_setups", 0)))
 
     # Walk-Forward Out-of-Sample Split (Chronological 70% In-Sample vs 30% Out-of-Sample)
     walk_forward_summary: Optional[Dict[str, Any]] = None
@@ -607,6 +743,28 @@ def run_backtest(
         oos_trades = [t for t in trades if t not in is_trades]
         is_metrics = _summarize_backtest_trades(is_trades, max_loss_usd)
         oos_metrics = _summarize_backtest_trades(oos_trades, max_loss_usd)
+        # 3-Fold Chronological Walk-Forward Out-of-Sample segments
+        folds = []
+        fold_size = max(15, (len(candles) - 35) // 3)
+        for fi in range(3):
+            f_start = min(len(candles) - 1, 35 + fi * fold_size)
+            f_end = min(len(candles), f_start + fold_size) if fi < 2 else len(candles)
+            t_start = candles[f_start].get("timestamp") if f_start < len(candles) else None
+            t_end = candles[f_end - 1].get("timestamp") if f_end - 1 < len(candles) else None
+            f_trades = [
+                t for t in trades
+                if isinstance(t.get("entry_ts"), (int, float)) and t_start and t_end and t_start <= t["entry_ts"] <= t_end
+            ]
+            f_met = _summarize_backtest_trades(f_trades, max_loss_usd)
+            folds.append({
+                "fold": fi + 1,
+                "bars": max(0, f_end - f_start),
+                "trades": f_met["total_trades"],
+                "win_rate_pct": f_met["win_rate_pct"],
+                "net_pnl_usd": f_met["net_pnl_usd"],
+                "expectancy_r": f_met["expectancy_r"],
+            })
+
         if is_metrics["total_trades"] == 0 and oos_metrics["total_trades"] == 0:
             wf_verdict = "INSUFFICIENT_TRADES"
         elif oos_metrics["total_trades"] > 0 and oos_metrics["expectancy_r"] >= 0:
@@ -621,6 +779,7 @@ def run_backtest(
             "out_of_sample_bars": len(candles) - split_idx,
             "in_sample": is_metrics,
             "out_of_sample": oos_metrics,
+            "walk_forward_folds": folds,
             "verdict": wf_verdict,
         }
 
@@ -651,5 +810,112 @@ def run_backtest(
             "HISTORICAL BACKTEST NOTICE: Results are strictly from simulated historical candle replay with spread and 0.5 pip slippage. "
             "No live orders, no broker connections. Past simulated performance does not guarantee future results."
         ),
+        "paper_only": True,
+    }
+
+
+def compare_engines_backtest(
+    symbol: str = "XAU/USD",
+    interval: str = "5m",
+    range_period: str = "5d",
+    offline_data: Optional[Dict[str, Any]] = None,
+    max_loss_usd: float = 50.0,
+    twelve_data_api_key: Optional[str] = None,
+    candles: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Scientifically compare identical historical datasets across:
+    1. Old/Baseline Range-Breakout Engine (mode='range_breakout')
+    2. Old Fixed-Exit Institutional Replay (engine_version='legacy_baseline', mode='institutional')
+    3. Upgraded Dual-Strategy Confirmed Engine (engine_version='upgraded', entry_mode='confirmed')
+    4. Upgraded Dual-Strategy Early Engine (engine_version='upgraded', entry_mode='early')
+    Zero parameter optimization on test slices; includes 70/30 OOS & 3-fold walk-forward.
+    """
+    canon = normalize_symbol(symbol)
+    if candles is not None:
+        shared_offline = {"symbol": canon, "candles": candles}
+    elif offline_data is not None:
+        shared_offline = offline_data
+    else:
+        chart = fetch_twelve_data_chart(symbol=canon, interval=interval, range_period=range_period, api_key=twelve_data_api_key)
+        raw_candles = chart.get("candles") if chart else []
+        if not raw_candles:
+            chart = fetch_chart(symbol=canon, interval=interval, range_period=range_period)
+            raw_candles = chart.get("candles") if chart else []
+        shared_offline = {"symbol": canon, "candles": raw_candles}
+
+    old_range = run_backtest(
+        symbol=canon,
+        interval=interval,
+        range_period=range_period,
+        offline_data=shared_offline,
+        max_loss_usd=max_loss_usd,
+        mode="range_breakout",
+        walk_forward=True,
+    )
+    old_fixed_inst = run_backtest(
+        symbol=canon,
+        interval=interval,
+        range_period=range_period,
+        offline_data=shared_offline,
+        max_loss_usd=max_loss_usd,
+        mode="institutional",
+        walk_forward=True,
+        entry_mode="confirmed",
+        engine_version="legacy_baseline",
+    )
+    new_confirmed = run_backtest(
+        symbol=canon,
+        interval=interval,
+        range_period=range_period,
+        offline_data=shared_offline,
+        max_loss_usd=max_loss_usd,
+        mode="institutional",
+        walk_forward=True,
+        entry_mode="confirmed",
+        engine_version="upgraded",
+    )
+    new_early = run_backtest(
+        symbol=canon,
+        interval=interval,
+        range_period=range_period,
+        offline_data=shared_offline,
+        max_loss_usd=max_loss_usd,
+        mode="institutional",
+        walk_forward=True,
+        entry_mode="early",
+        engine_version="upgraded",
+    )
+
+    m_old_rb = old_range.get("metrics") or {}
+    m_old_fi = old_fixed_inst.get("metrics") or {}
+    m_new_c = new_confirmed.get("metrics") or {}
+    m_new_e = new_early.get("metrics") or {}
+
+    return {
+        "symbol": canon,
+        "interval": interval,
+        "candles_analyzed": new_confirmed.get("candles_analyzed", 0),
+        "date_range": new_confirmed.get("date_range"),
+        "old_range_breakout": old_range,
+        "old_fixed_exit_institutional": old_fixed_inst,
+        "upgraded_confirmed": new_confirmed,
+        "upgraded_early": new_early,
+        "comparison_delta_vs_range_breakout": {
+            "trades_delta": int(m_new_c.get("total_trades", 0)) - int(m_old_rb.get("total_trades", 0)),
+            "win_rate_delta_pct": round(float(m_new_c.get("win_rate_pct", 0.0)) - float(m_old_rb.get("win_rate_pct", 0.0)), 1),
+            "net_pnl_delta_usd": round(float(m_new_c.get("net_pnl_usd", 0.0)) - float(m_old_rb.get("net_pnl_usd", 0.0)), 2),
+            "profit_factor_delta": round(float(m_new_c.get("profit_factor", 1.0)) - float(m_old_rb.get("profit_factor", 1.0)), 2),
+            "sl_frequency_delta_pct": round(float(m_new_c.get("sl_hit_frequency_pct", 0.0)) - float(m_old_rb.get("sl_hit_frequency_pct", 0.0)), 1),
+        },
+        "comparison_delta_vs_fixed_exit": {
+            "win_rate_delta_pct": round(float(m_new_c.get("win_rate_pct", 0.0)) - float(m_old_fi.get("win_rate_pct", 0.0)), 1),
+            "net_pnl_delta_usd": round(float(m_new_c.get("net_pnl_usd", 0.0)) - float(m_old_fi.get("net_pnl_usd", 0.0)), 2),
+            "sl_frequency_delta_pct": round(float(m_new_c.get("sl_hit_frequency_pct", 0.0)) - float(m_old_fi.get("sl_hit_frequency_pct", 0.0)), 1),
+        },
+        "early_vs_confirmed_delta": {
+            "trades_delta": int(m_new_e.get("total_trades", 0)) - int(m_new_c.get("total_trades", 0)),
+            "net_pnl_delta_usd": round(float(m_new_e.get("net_pnl_usd", 0.0)) - float(m_new_c.get("net_pnl_usd", 0.0)), 2),
+        },
         "paper_only": True,
     }

@@ -37,7 +37,8 @@ from .sessions import (
 )
 from .scanner import analyze_pair
 from .entry import evaluate_entry_from_candles
-from .exit import plan_exit
+from .exit import plan_exit, evaluate_smart_exit
+from .profiles import get_instrument_profile
 from .sizer import size_position
 from .risk import validate_forex_trade
 from .signals import evaluate_confluence_signal
@@ -132,6 +133,7 @@ class SignalStateManager:
         self._consecutive_losses: Dict[str, int] = {}
         self._hydrated_closed_ts: Dict[str, int] = {}
         self._emitted_candle_keys: Dict[str, int] = {}
+        self._last_valid_setup: Dict[str, Dict[str, Any]] = {}
         self._signal_history: List[Dict[str, Any]] = []
         self._lock = threading.Lock()
 
@@ -143,6 +145,7 @@ class SignalStateManager:
                 self._cooldown.pop(canon, None)
                 self._consecutive_losses.pop(canon, None)
                 self._hydrated_closed_ts.pop(canon, None)
+                self._last_valid_setup.pop(canon, None)
                 for k in [key for key in self._session_signal_counts if key.startswith(canon + "|")]:
                     self._session_signal_counts.pop(k, None)
                 for k in [key for key in self._emitted_candle_keys if key.startswith(canon + "|")]:
@@ -155,6 +158,7 @@ class SignalStateManager:
                 self._consecutive_losses.clear()
                 self._hydrated_closed_ts.clear()
                 self._emitted_candle_keys.clear()
+                self._last_valid_setup.clear()
                 self._signal_history.clear()
 
     def _next_signal_id(self, canon: str, timeframe: str) -> str:
@@ -197,6 +201,12 @@ class SignalStateManager:
         canon = normalize_symbol(symbol)
         with self._lock:
             sig = self._active_signals.get(canon)
+            return dict(sig) if sig else None
+
+    def get_last_valid_setup(self, symbol: str) -> Optional[Dict[str, Any]]:
+        canon = normalize_symbol(symbol)
+        with self._lock:
+            sig = self._last_valid_setup.get(canon)
             return dict(sig) if sig else None
 
     def hydrate_recent_bars(
@@ -276,6 +286,10 @@ class SignalStateManager:
                 live_price=bar_price,
                 strategy_weights=strategy_weights,
                 min_rr=min_rr_cfg,
+                entry_mode=str((config or {}).get("entry_mode", "confirmed")),
+                account_budget_usd=float((config or {}).get("budget", 5000.0) or 5000.0),
+                max_risk_usd=float((config or {}).get("max_loss_per_trade_usd", 50.0) or 50.0),
+                dual_weights=(config or {}).get("dual_weights"),
             )
             self.process(
                 symbol=canon,
@@ -682,8 +696,54 @@ class SignalStateManager:
                     "disclaimer": "SIMULATED PAPER OBSERVATION ONLY  -  ZERO BROKER CONNECTIONS",
                 }
 
-            # Still Valid: Maintain active confirmed signal persistently!
-            # Trade details remain 100% frozen as confirmed!
+            # Still Valid: Apply smart ATR trail, partial TP1/TP2 tracking & exhaustion tightening, keeping entry frozen!
+            try:
+                cur_bar = candles[-1] if candles else {"high": current_price, "low": current_price, "close": current_price}
+                recent_atr_bars = candles[-14:] if candles else []
+                est_atr = (
+                    sum(float(b["high"]) - float(b["low"]) for b in recent_atr_bars) / max(1, len(recent_atr_bars))
+                    if recent_atr_bars else None
+                )
+                dual_c = (confluence_signal or {}).get("dual_context") or {}
+                mom_exh = bool(
+                    dual_c.get("is_overextended_bull" if side == "BUY" else "is_overextended_bear")
+                    or (active.get("tp1_hit") and dual_c.get("momentum_dir") == ("BEARISH" if side == "BUY" else "BULLISH"))
+                )
+                smart_res = evaluate_smart_exit(
+                    symbol=canon,
+                    side=side,
+                    entry_price=float(entry_ref or current_price),
+                    initial_sl=float(init_sl or sl or current_price),
+                    current_sl=sl,
+                    tp1=tp1,
+                    tp2=tp2,
+                    tp3=active.get("take_profit_3"),
+                    bar_high=max(float(cur_bar.get("high", current_price) or current_price), current_price),
+                    bar_low=min(float(cur_bar.get("low", current_price) or current_price), current_price),
+                    bar_close=current_price if current_price > 0 else float(cur_bar.get("close", 0.0)),
+                    atr=est_atr,
+                    opposite_structure_shift=bool(is_struct_break),
+                    momentum_exhaustion=mom_exh,
+                    tp1_booked=bool(active.get("partial_tp1_booked")),
+                    tp2_booked=bool(active.get("partial_tp2_booked")),
+                )
+                if smart_res.get("new_sl") is not None:
+                    new_sl_v = float(smart_res["new_sl"])
+                    if (side == "BUY" and (sl is None or new_sl_v > sl) and new_sl_v < current_price) or (
+                        side == "SELL" and (sl is None or new_sl_v < sl) and new_sl_v > current_price
+                    ):
+                        active["stop_loss"] = new_sl_v
+                active["partial_tp1_booked"] = bool(smart_res.get("tp1_booked"))
+                active["partial_tp2_booked"] = bool(smart_res.get("tp2_booked"))
+                rem_w = 1.0 - (0.50 if active["partial_tp1_booked"] else 0.0) - (0.30 if active["partial_tp2_booked"] else 0.0)
+                active["remaining_size_pct"] = round(max(0.0, rem_w), 2)
+                if smart_res.get("events"):
+                    ev_hist = active.setdefault("exit_events", [])
+                    for ev in smart_res["events"]:
+                        if ev not in ev_hist:
+                            ev_hist.append(ev)
+            except Exception:
+                pass
             return dict(active)
 
         # 5. Check Candle Close Confirmation for NEW signals (Req 2)
@@ -947,9 +1007,16 @@ class SignalStateManager:
             init_bos_px = float((smc_struct_init.get("latest_bos") or {}).get("price", 0.0) or 0.0) or None
             init_choch_px = float((smc_struct_init.get("latest_choch") or {}).get("price", 0.0) or 0.0) or None
             sig_id = self._next_signal_id(canon, timeframe)
+            setup_type_lbl = (confluence_signal or {}).get("strategy_type") or "TREND"
+            setup_quality_lbl = (confluence_signal or {}).get("signal_quality") or "VALID SETUP"
+            setup_inval_lvl = (confluence_signal or {}).get("invalidation_level") or candidate_sl
+            pos_sizing_info = (confluence_signal or {}).get("position_sizing")
             new_sig = {
                 "signal_id": sig_id,
                 "action": candidate_action,
+                "strategy_type": setup_type_lbl,
+                "signal_quality": setup_quality_lbl,
+                "entry_mode": (confluence_signal or {}).get("entry_mode", "confirmed"),
                 "status_label": f"{candidate_action} CONFIRMED",
                 "strategy": candidate_strategy,
                 "timeframe": timeframe,
@@ -957,11 +1024,16 @@ class SignalStateManager:
                 "entry_reference": candidate_entry,
                 "stop_loss": candidate_sl,
                 "initial_stop_loss": candidate_sl,
+                "setup_invalidation_level": setup_inval_lvl,
                 "initial_bos_price": init_bos_px,
                 "initial_choch_price": init_choch_px,
-                "invalidation_level": candidate_sl,
+                "invalidation_level": setup_inval_lvl,
                 "is_breakeven_protected": False,
                 "tp1_hit": False,
+                "partial_tp1_booked": False,
+                "partial_tp2_booked": False,
+                "remaining_size_pct": 1.0,
+                "exit_events": [],
                 "take_profit": candidate_tp1,
                 "take_profit_2": candidate_tp2,
                 "take_profit_3": candidate_tp3,
@@ -972,7 +1044,10 @@ class SignalStateManager:
                 "reward_pips": candidate_reward_pips,
                 "reward_pips_tp2": candidate_reward_pips_tp2,
                 "reward_pips_tp3": candidate_reward_pips_tp3,
+                "position_sizing": pos_sizing_info,
                 "confluence_score": candidate_score,
+                "dual_scores": (confluence_signal or {}).get("dual_scores"),
+                "rejection_diagnostics": (confluence_signal or {}).get("rejection_diagnostics"),
                 "trade_eligibility": (confluence_signal or {}).get("trade_eligibility"),
                 "entry_zone_validation": (confluence_signal or {}).get("entry_zone_validation"),
                 "grade": candidate_grade,
@@ -1002,6 +1077,21 @@ class SignalStateManager:
             if not is_offline_test:
                 with self._lock:
                     self._active_signals[canon] = new_sig
+                    self._last_valid_setup[canon] = {
+                        "signal_id": sig_id,
+                        "action": candidate_action,
+                        "strategy_type": setup_type_lbl,
+                        "signal_quality": setup_quality_lbl,
+                        "entry_reference": candidate_entry,
+                        "stop_loss": candidate_sl,
+                        "take_profit": candidate_tp1,
+                        "take_profit_2": candidate_tp2,
+                        "take_profit_3": candidate_tp3,
+                        "confluence_score": candidate_score,
+                        "timeframe": timeframe,
+                        "timestamp_et": new_sig["timestamp_et"],
+                        "timestamp_utc": new_sig["timestamp_utc"],
+                    }
                     self._session_signal_counts[session_date_key] = self._session_signal_counts.get(session_date_key, 0) + 1
                     self._emitted_candle_keys[f"{canon}|{timeframe}|{candidate_action}"] = int(confirmed_candle_ts or 0)
             self._record_history({
@@ -1113,6 +1203,9 @@ class SignalStateManager:
         return {
             "signal_id": rej_sig_id,
             "action": "NO SIGNAL",
+            "strategy_type": "NONE",
+            "signal_quality": "NO TRADE",
+            "entry_mode": (confluence_signal or {}).get("entry_mode", "confirmed"),
             "status_label": status_lbl,
             "strategy": "--",
             "timeframe": "--",
@@ -1130,9 +1223,12 @@ class SignalStateManager:
             "reward_pips_tp2": None,
             "reward_pips_tp3": None,
             "confluence_score": (confluence_signal or {}).get("confluence_score"),
+            "dual_scores": (confluence_signal or {}).get("dual_scores"),
+            "rejection_diagnostics": (confluence_signal or {}).get("rejection_diagnostics"),
             "trade_eligibility": (confluence_signal or {}).get("trade_eligibility"),
             "entry_zone_validation": (confluence_signal or {}).get("entry_zone_validation"),
             "grade": (confluence_signal or {}).get("grade"),
+            "last_valid_setup": self.get_last_valid_setup(canon),
             "confluence_factors": [],
             "why_generated": [],
             "why_rejected": why_rej_list,
@@ -1400,6 +1496,10 @@ def observe_pair(
         live_price=latest_close,
         strategy_weights=strategy_weights,
         min_rr=min_rr_cfg,
+        entry_mode=str((config or {}).get("entry_mode", "confirmed")),
+        account_budget_usd=float((config or {}).get("budget", 5000.0) or 5000.0),
+        max_risk_usd=float((config or {}).get("max_loss_per_trade_usd", 50.0) or 50.0),
+        dual_weights=(config or {}).get("dual_weights"),
     )
 
     # Synchronize Card 2 direction with MTF + Institutional Confluence verdict (eliminates NEUTRAL bias while H4/H1 are bullish)
@@ -1441,6 +1541,12 @@ def observe_pair(
             "data_quality": data_quality,
             "reason": reason_msg,
             "why_rejected": [reason_msg],
+            "rejection_diagnostics": confluence_sig.get("rejection_diagnostics"),
+            "dual_scores": confluence_sig.get("dual_scores"),
+            "strategy_type": "NONE",
+            "signal_quality": "NO TRADE",
+            "entry_mode": str((config or {}).get("entry_mode", "confirmed")),
+            "last_valid_setup": SIGNAL_STATE_MANAGER.get_last_valid_setup(canon),
             "source": source_label,
             "data_freshness": freshness_reason,
             "latest_price": latest_close,
@@ -1489,6 +1595,12 @@ def observe_pair(
             "data_quality": data_quality,
             "reason": reason_msg,
             "why_rejected": [reason_msg],
+            "rejection_diagnostics": confluence_sig.get("rejection_diagnostics"),
+            "dual_scores": confluence_sig.get("dual_scores"),
+            "strategy_type": "NONE",
+            "signal_quality": "NO TRADE",
+            "entry_mode": str((config or {}).get("entry_mode", "confirmed")),
+            "last_valid_setup": SIGNAL_STATE_MANAGER.get_last_valid_setup(canon),
             "source": source_label,
             "data_freshness": freshness_reason,
             "latest_price": latest_close,
@@ -1526,6 +1638,10 @@ def observe_pair(
             "symbol": canon,
             "status": "NO SIGNAL",
             "reason": reason_msg,
+            "strategy_type": "NONE",
+            "signal_quality": "NO TRADE",
+            "entry_mode": str((config or {}).get("entry_mode", "confirmed")),
+            "last_valid_setup": SIGNAL_STATE_MANAGER.get_last_valid_setup(canon),
             "source": source_label,
             "data_freshness": freshness_reason,
             "latest_price": latest_close,
@@ -1799,6 +1915,13 @@ def observe_pair(
         "conflicting_strategies": confluence_sig.get("conflicting_strategies", []),
         "why_generated": auto_sig.get("why_generated") or confluence_sig.get("why_generated", []),
         "why_rejected": auto_sig.get("why_rejected") or confluence_sig.get("why_rejected", []),
+        "rejection_diagnostics": auto_sig.get("rejection_diagnostics") or confluence_sig.get("rejection_diagnostics"),
+        "dual_scores": auto_sig.get("dual_scores") or confluence_sig.get("dual_scores"),
+        "strategy_type": auto_sig.get("strategy_type") or confluence_sig.get("strategy_type", "NONE"),
+        "signal_quality": auto_sig.get("signal_quality") or confluence_sig.get("signal_quality", "NO TRADE"),
+        "entry_mode": auto_sig.get("entry_mode") or confluence_sig.get("entry_mode", "confirmed"),
+        "position_sizing": auto_sig.get("position_sizing") or confluence_sig.get("position_sizing"),
+        "last_valid_setup": auto_sig.get("last_valid_setup") or SIGNAL_STATE_MANAGER.get_last_valid_setup(canon),
         "entry_zone_validation": auto_sig.get("entry_zone_validation") or confluence_sig.get("entry_zone_validation"),
         "trade_eligibility": auto_sig.get("trade_eligibility") or confluence_sig.get("trade_eligibility"),
         "signal_id": auto_sig.get("signal_id"),

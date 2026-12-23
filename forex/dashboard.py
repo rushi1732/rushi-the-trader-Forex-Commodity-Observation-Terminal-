@@ -25,7 +25,7 @@ from .risk import validate_forex_trade
 from .sessions import is_market_open_for_symbol, get_active_sessions, utc_to_et
 from .observe import observe_pair, format_observation_report, get_signal_history
 from .data import INDICATIVE_DISCLAIMER_GOLD, INDICATIVE_DISCLAIMER_FOREX, MAJOR_PAIRS, fetch_chart, fetch_twelve_data_quote, fetch_twelve_data_chart, load_twelve_data_config
-from .backtest import calculate_ema, run_backtest, compute_paper_performance_summary
+from .backtest import calculate_ema, run_backtest, compare_engines_backtest, compute_paper_performance_summary
 from .signals import evaluate_confluence_signal, scan_all_pairs_confluence
 from .confluence import DEFAULT_STRATEGY_WEIGHTS, normalize_strategy_weights
 from .smc import analyze_smc
@@ -49,9 +49,11 @@ DEFAULT_PORT = 8765
 RISK_CONFIG: Dict[str, Any] = {
     "daily_loss_limit_usd": 150.0,
     "max_risk_per_trade_usd": 50.0,
+    "account_budget_usd": 5000.0,
     "max_open_positions": 3,
     "min_reward_risk": 2.0,
     "max_signals_per_session": 5,
+    "entry_mode": "confirmed",
     "confluence_weights": dict(DEFAULT_STRATEGY_WEIGHTS),
     "paper": True,
 }
@@ -2986,7 +2988,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 <label>Max Concurrent Open Positions</label>
                 <input id="cfgMaxPos" type="number" step="1" min="1" max="10" class="form-control" value="3">
             </div>
-            <div class="form-row" style="margin-bottom:18px;">
+            <div class="form-row" style="margin-bottom:12px;">
                 <div class="form-group">
                     <label>Min R:R Filter (TP1)</label>
                     <input id="cfgMinRR" type="number" step="0.5" min="1.0" max="5.0" class="form-control" value="2.0">
@@ -2994,6 +2996,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 <div class="form-group">
                     <label>Max Signals / Session</label>
                     <input id="cfgMaxSessSignals" type="number" step="1" min="1" max="25" class="form-control" value="5">
+                </div>
+            </div>
+            <div class="form-row" style="margin-bottom:18px;">
+                <div class="form-group">
+                    <label>Entry Timing Mode</label>
+                    <select id="cfgEntryMode" class="form-control">
+                        <option value="confirmed">Confirmed (Candle Close)</option>
+                        <option value="early">Early Momentum Entry</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Simulated Account ($ USD)</label>
+                    <input id="cfgBudgetUsd" type="number" step="500" min="100" max="1000000" class="form-control" value="5000">
                 </div>
             </div>
             <div style="display:flex; justify-content:flex-end; gap:10px;">
@@ -3773,7 +3788,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 }
 
                 if (elStrategy) {
-                    elStrategy.textContent = autoSig.strategy || (confSig.action === action ? confSig.strategy : null) || 'SMC / ICT Institutional Flow';
+                    const sType = autoSig.strategy_type || confSig.strategy_type;
+                    const sQual = autoSig.signal_quality || confSig.signal_quality;
+                    const sBase = autoSig.strategy || (confSig.action === action ? confSig.strategy : null) || 'SMC / ICT Institutional Flow';
+                    const tagStr = (sType && sType !== 'NONE') ? `[${sType}${sQual ? ' | ' + sQual : ''}] ` : '';
+                    elStrategy.textContent = `${tagStr}${sBase}`;
                 }
                 if (elTf) {
                     elTf.textContent = autoSig.timeframe || currentInterval || '5m';
@@ -3868,8 +3887,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                         ? autoSig.confluence_score
                         : (confSig.confluence_score || 52);
                     const cGrade = autoSig.grade || confSig.grade || 'Grade B (Valid Confluence)';
+                    const cQual = autoSig.signal_quality || confSig.signal_quality || '';
+                    const qLabel = cQual ? ` | ${cQual}` : '';
                     const col = cScore >= 70 ? 'var(--accent-green)' : (cScore >= 50 ? 'var(--accent-blue)' : (cScore >= 35 ? 'var(--accent-amber)' : 'var(--accent-rose)'));
-                    elConf.innerHTML = `<span style="font-weight:700; color:${col};">${cScore}% [${cGrade}]</span>`;
+                    elConf.innerHTML = `<span style="font-weight:700; color:${col};">${cScore}% [${cGrade}${qLabel}]</span>`;
                 }
                 if (elRR) {
                     const rr1 = autoSig.reward_risk || confPlan.rr_ratio_tp1 || 2.0;
@@ -3895,9 +3916,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                     const invVal = (invRaw !== null && invRaw !== undefined)
                         ? Number(invRaw).toFixed(decimals)
                         : (elStop ? elStop.textContent : '--');
+                    const pSizing = autoSig.position_sizing || data.position_sizing || {};
+                    const lotTxt = pSizing.lot_size ? ` | Lot ${pSizing.lot_size}` : '';
                     const expMin = autoSig.signal_expiration_minutes ?? confSig.signal_expiration_minutes;
                     const expTxt = expMin ? ` | Exp ${expMin}m` : (autoSig.expires_in_bars ? ` | Exp ${autoSig.expires_in_bars} bars` : '');
-                    elAutoInv.textContent = `${invVal}${expTxt}`;
+                    elAutoInv.textContent = `${invVal}${lotTxt}${expTxt}`;
                 }
             } else {
                 // PAUSED / WAITING FOR ENTRY ZONE / NO SIGNAL (synced with centralized Entry Zone & Eligibility snapshot)
@@ -3933,16 +3956,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                     btnLogSignal.style.cursor = 'default';
                 }
 
-                if (elStrategy) elStrategy.textContent = '--';
-                if (elTf) elTf.textContent = '--';
-                if (elEntry) elEntry.textContent = '--';
+                const lastSetup = data.last_valid_setup || autoSig.last_valid_setup;
+                const sigHist = Array.isArray(data.signal_history) ? data.signal_history : [];
+                if (elStrategy) elStrategy.textContent = lastSetup ? `Last Setup: ${lastSetup.action} [${lastSetup.strategy_type || 'TREND'}]` : '--';
+                if (elTf) elTf.textContent = (lastSetup && lastSetup.timeframe) ? lastSetup.timeframe : '--';
+                if (elEntry) elEntry.textContent = (lastSetup && lastSetup.entry_reference !== undefined && lastSetup.entry_reference !== null) ? Number(lastSetup.entry_reference).toFixed(decimals) : '--';
                 if (elStop) elStop.textContent = '--';
                 if (elTarget) elTarget.textContent = '--';
                 if (elTarget2) elTarget2.textContent = '--';
                 if (elTarget3) elTarget3.textContent = '--';
-                if (elConf) elConf.textContent = '--';
+                const dsObj = data.dual_scores || confSig.dual_scores || autoSig.dual_scores;
+                if (elConf) elConf.textContent = dsObj ? `BUY ${dsObj.buy_score ?? '--'} / SELL ${dsObj.sell_score ?? '--'} (No Trade)` : '--';
                 if (elRR) elRR.textContent = '--';
-                if (elTime) elTime.textContent = '--';
+                if (elTime) elTime.textContent = lastSetup ? `Prev: ${lastSetup.timestamp_et || '--'} | Hist: ${sigHist.length}` : (sigHist.length ? `Logged Hist: ${sigHist.length}` : '--');
                 const mtfInfo = data.mtf || {};
                 const regInfo = data.regime || {};
                 const htfBiasVal = mtfInfo.htf_bias || mtfInfo.higher_tf_bias;
@@ -4216,6 +4242,22 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 }
             }
             if (elWhyRej) {
+                const rejDiag = data.rejection_diagnostics || confSig.rejection_diagnostics || autoSig.rejection_diagnostics;
+                const diagBoxHtml = rejDiag && rejDiag.buy && rejDiag.sell
+                    ? `<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px; margin-bottom:8px;">` +
+                      ['buy', 'sell'].map(k => {
+                          const side = rejDiag[k];
+                          const isConf = side.status === 'CONFIRMED';
+                          const col = isConf ? '#34d399' : '#fb7185';
+                          return `<div style="background:rgba(15,23,42,0.55); border:1px solid ${col}44; border-radius:5px; padding:6px 8px; font-size:10px; line-height:1.45;">` +
+                              `<div style="font-weight:700; color:${col};">${side.side}: ${side.status} (Score ${side.score} | ${side.strategy_type} | ${side.quality})</div>` +
+                              `<div style="color:var(--text-secondary);">Trend: ${side.trend} | Struct: ${side.structure}</div>` +
+                              `<div style="color:var(--text-secondary);">Mom: ${side.momentum} | Liq: ${side.liquidity}</div>` +
+                              `<div style="color:var(--text-secondary);">Entry: ${side.entry_confirmation} | SL: ${side.sl_validation}</div>` +
+                              `<div style="color:#fcd34d; margin-top:2px;">Reason: ${side.reason}</div>` +
+                          `</div>`;
+                      }).join('') + `</div>`
+                    : '';
                 const checksObj = (elig && elig.checks) ? elig.checks : null;
                 const gatesHtml = checksObj
                     ? '<div style="margin-bottom:6px; font-size:10px; display:flex; flex-wrap:wrap; gap:6px;">' +
@@ -4226,12 +4268,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                           return `<span style="color:${col}; border:1px solid ${col}44; padding:1px 6px; border-radius:4px;">${label}: ${v ? v.status : 'FAIL'}</span>`;
                       }).join('') + '</div>'
                     : '';
-                if (whyRejList.length || conflictingList.length || gatesHtml) {
+                if (diagBoxHtml || whyRejList.length || conflictingList.length || gatesHtml) {
                     const conflictHtml = conflictingList.length
                         ? `<div style="margin-top:6px; font-size:10px; color:#fcd34d;"><strong>Conflicting Signals (${conflictingList.length}):</strong> ` +
                           conflictingList.map(c => `${c.name || c.label || c.id} [${c.direction || c.bias || 'CONFLICT'}]`).join(' | ') + `</div>`
                         : '';
-                    elWhyRej.innerHTML = gatesHtml + (whyRejList.length
+                    elWhyRej.innerHTML = diagBoxHtml + gatesHtml + (whyRejList.length
                         ? '<ul style="margin:0 0 0 16px; padding:0;">' + whyRejList.slice(0, 6).map(x => `<li>${x}</li>`).join('') + '</ul>'
                         : 'No active rejection filters blocking current bias.') + conflictHtml;
                 } else {
@@ -5293,8 +5335,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                         const s = sessObj[k];
                         return `${k}: ${s.trades}t ($${Number(s.pnl_usd ?? s.net_pnl_usd ?? 0).toFixed(0)})`;
                     }).join(' | ') || 'No session trades';
+                    const slFreqTxt = m.sl_hit_frequency_pct !== undefined ? ` | SL Freq: <strong>${m.sl_hit_frequency_pct}%</strong>` : '';
+                    const streakTxt = m.max_consecutive_losses !== undefined ? ` | Max Loss Streak: <strong>${m.max_consecutive_losses}</strong>` : '';
                     elSb.innerHTML = `
-                        Expectancy: <strong>${(m.expectancy_r ?? 0) >= 0 ? '+' : ''}${m.expectancy_r ?? 0}R</strong> ($${Number(m.expectancy_usd || 0).toFixed(2)}/t) | Avg R:R: <strong>${m.avg_rr ?? 0}</strong> (${data.interval || currentInterval})<br>
+                        Expectancy: <strong>${(m.expectancy_r ?? 0) >= 0 ? '+' : ''}${m.expectancy_r ?? 0}R</strong> ($${Number(m.expectancy_usd || 0).toFixed(2)}/t) | Avg R:R: <strong>${m.avg_rr ?? 0}</strong>${slFreqTxt}${streakTxt}<br>
                         BUY: <strong>${bs.trades || 0}</strong>t (${bs.wins || 0}W/${bs.losses || 0}L, $${Number(bs.pnl_usd ?? bs.net_pnl_usd ?? 0).toFixed(0)}) |
                         SELL: <strong>${ss.trades || 0}</strong>t (${ss.wins || 0}W/${ss.losses || 0}L, $${Number(ss.pnl_usd ?? ss.net_pnl_usd ?? 0).toFixed(0)})<br>
                         Sessions: ${sessStr}
@@ -6777,8 +6821,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             const maxPos = parseInt(document.getElementById('cfgMaxPos').value);
             const elMinRR = document.getElementById('cfgMinRR');
             const elMaxSess = document.getElementById('cfgMaxSessSignals');
+            const elEntryMode = document.getElementById('cfgEntryMode');
+            const elBudget = document.getElementById('cfgBudgetUsd');
             const minRR = elMinRR ? parseFloat(elMinRR.value) : 2.0;
             const maxSess = elMaxSess ? parseInt(elMaxSess.value) : 5;
+            const entryModeVal = elEntryMode ? elEntryMode.value : 'confirmed';
+            const budgetVal = elBudget ? parseFloat(elBudget.value) : 5000.0;
 
             try {
                 const res = await fetch('/api/config', {
@@ -6787,9 +6835,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                     body: JSON.stringify({
                         daily_loss_limit_usd: daily,
                         max_risk_per_trade_usd: risk,
+                        account_budget_usd: budgetVal,
                         max_open_positions: maxPos,
                         min_reward_risk: minRR,
-                        max_signals_per_session: maxSess
+                        max_signals_per_session: maxSess,
+                        entry_mode: entryModeVal
                     })
                 });
                 const ans = await res.json();
@@ -6812,8 +6862,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 document.getElementById('cfgMaxPos').value = cfg.max_open_positions || 3;
                 const elMinRR = document.getElementById('cfgMinRR');
                 const elMaxSess = document.getElementById('cfgMaxSessSignals');
+                const elEntryMode = document.getElementById('cfgEntryMode');
+                const elBudget = document.getElementById('cfgBudgetUsd');
                 if (elMinRR) elMinRR.value = cfg.min_reward_risk || 2.0;
                 if (elMaxSess) elMaxSess.value = cfg.max_signals_per_session || 5;
+                if (elEntryMode) elEntryMode.value = cfg.entry_mode || 'confirmed';
+                if (elBudget) elBudget.value = cfg.account_budget_usd || 5000.0;
                 document.getElementById('healthRiskCap').textContent = `$${(cfg.max_risk_per_trade_usd || 50.0).toFixed(2)} / trade`;
             } catch (e) {
                 console.error("Config fetch error:", e);
@@ -7792,12 +7846,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                             save_cached_live_tick(canon, live)
 
                 obs_cfg = {
-                    "budget": 5000.0,
+                    "budget": RISK_CONFIG.get("account_budget_usd", 5000.0),
                     "leverage": 30.0,
                     "max_loss_per_trade_usd": RISK_CONFIG.get("max_risk_per_trade_usd", 50.0),
                     "daily_loss_limit_usd": RISK_CONFIG.get("daily_loss_limit_usd", 150.0),
                     "min_reward_risk": RISK_CONFIG.get("min_reward_risk", 2.0),
                     "max_signals_per_session": RISK_CONFIG.get("max_signals_per_session", 5),
+                    "entry_mode": RISK_CONFIG.get("entry_mode", "confirmed"),
                     "daily_realized_pnl_usd": _compute_today_paper_pnl(),
                     "has_active_paper_trade": any(
                         item.get("status") == "OPEN" and normalize_symbol(item.get("symbol", "")) == canon
@@ -7850,9 +7905,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 obs["paper_performance"] = compute_paper_performance_summary(PAPER_JOURNAL)
                 obs["risk_config"] = {
                     "max_risk_per_trade_usd": RISK_CONFIG.get("max_risk_per_trade_usd", 50.0),
+                    "account_budget_usd": RISK_CONFIG.get("account_budget_usd", 5000.0),
                     "daily_loss_limit_usd": RISK_CONFIG.get("daily_loss_limit_usd", 150.0),
                     "min_reward_risk": RISK_CONFIG.get("min_reward_risk", 2.0),
                     "max_signals_per_session": RISK_CONFIG.get("max_signals_per_session", 5),
+                    "entry_mode": RISK_CONFIG.get("entry_mode", "confirmed"),
                 }
                 if "XAU" in canon and GOLD_CALIBRATION["offset"] != 0.0:
                     c_off = GOLD_CALIBRATION["offset"]
@@ -8125,6 +8182,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "strategy_breakdown": obs.get("strategy_breakdown", []),
                     "why_generated": obs.get("why_generated", []),
                     "why_rejected": obs.get("why_rejected", []),
+                    "rejection_diagnostics": obs.get("rejection_diagnostics"),
+                    "dual_scores": obs.get("dual_scores"),
+                    "strategy_type": obs.get("strategy_type"),
+                    "signal_quality": obs.get("signal_quality"),
+                    "entry_mode": obs.get("entry_mode"),
+                    "position_sizing": obs.get("position_sizing"),
+                    "last_valid_setup": obs.get("last_valid_setup"),
                     "entry_zone_validation": obs.get("entry_zone_validation"),
                     "trade_eligibility": obs.get("trade_eligibility"),
                     "signal_history": obs.get("signal_history", []),
@@ -8170,19 +8234,32 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             range_period = params.get("range", ["5d"])[0]
             bt_mode = params.get("mode", ["range_breakout"])[0]
             wf_flag = params.get("walk_forward", ["true"])[0].lower() != "false"
+            cmp_flag = params.get("compare", ["false"])[0].lower() == "true" or bt_mode == "compare"
+            entry_m = params.get("entry_mode", [RISK_CONFIG.get("entry_mode", "confirmed")])[0]
             canon = normalize_symbol(sym)
             try:
                 td_key = TWELVE_DATA_CONFIG.get("api_key") if TWELVE_DATA_CONFIG.get("enabled") else None
-                res = run_backtest(
-                    symbol=canon,
-                    interval=interval,
-                    range_period=range_period,
-                    offline_data=self.OFFLINE_DATA,
-                    max_loss_usd=RISK_CONFIG.get("max_risk_per_trade_usd", 50.0),
-                    twelve_data_api_key=td_key,
-                    mode=bt_mode,
-                    walk_forward=wf_flag,
-                )
+                if cmp_flag:
+                    res = compare_engines_backtest(
+                        symbol=canon,
+                        interval=interval,
+                        range_period=range_period,
+                        offline_data=self.OFFLINE_DATA,
+                        max_loss_usd=RISK_CONFIG.get("max_risk_per_trade_usd", 50.0),
+                        twelve_data_api_key=td_key,
+                    )
+                else:
+                    res = run_backtest(
+                        symbol=canon,
+                        interval=interval,
+                        range_period=range_period,
+                        offline_data=self.OFFLINE_DATA,
+                        max_loss_usd=RISK_CONFIG.get("max_risk_per_trade_usd", 50.0),
+                        twelve_data_api_key=td_key,
+                        mode=bt_mode,
+                        walk_forward=wf_flag,
+                        entry_mode=entry_m,
+                    )
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("X-Paper-Trading-Only", "true")
@@ -8594,14 +8671,20 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             try:
                 daily_limit = float(payload.get("daily_loss_limit_usd", RISK_CONFIG["daily_loss_limit_usd"]))
                 trade_limit = float(payload.get("max_risk_per_trade_usd", RISK_CONFIG["max_risk_per_trade_usd"]))
+                budget_limit = float(payload.get("account_budget_usd", RISK_CONFIG.get("account_budget_usd", 5000.0)))
                 max_pos = int(payload.get("max_open_positions", RISK_CONFIG["max_open_positions"]))
                 min_rr = float(payload.get("min_reward_risk", RISK_CONFIG.get("min_reward_risk", 2.0)))
                 max_sess_sig = int(payload.get("max_signals_per_session", RISK_CONFIG.get("max_signals_per_session", 5)))
+                e_mode = str(payload.get("entry_mode", RISK_CONFIG.get("entry_mode", "confirmed"))).strip().lower()
+                if e_mode not in ("confirmed", "early"):
+                    e_mode = "confirmed"
                 RISK_CONFIG["daily_loss_limit_usd"] = max(10.0, min(1000.0, daily_limit))
                 RISK_CONFIG["max_risk_per_trade_usd"] = max(5.0, min(200.0, trade_limit))
+                RISK_CONFIG["account_budget_usd"] = max(100.0, min(1000000.0, budget_limit))
                 RISK_CONFIG["max_open_positions"] = max(1, min(10, max_pos))
                 RISK_CONFIG["min_reward_risk"] = max(1.0, min(5.0, min_rr))
                 RISK_CONFIG["max_signals_per_session"] = max(1, min(25, max_sess_sig))
+                RISK_CONFIG["entry_mode"] = e_mode
                 if isinstance(payload.get("confluence_weights"), dict):
                     RISK_CONFIG["confluence_weights"] = normalize_strategy_weights(payload["confluence_weights"])
                 self.send_response(200)

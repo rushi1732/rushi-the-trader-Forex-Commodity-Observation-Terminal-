@@ -56,6 +56,45 @@ def calculate_rsi(closes: List[float], period: int = 14) -> List[Optional[float]
     return rsi
 
 
+def calculate_stoch_rsi(
+    closes: List[float],
+    rsi_period: int = 14,
+    stoch_period: int = 14,
+    k_smooth: int = 3,
+    d_smooth: int = 3,
+) -> Tuple[List[Optional[float]], List[Optional[float]]]:
+    """Compute smoothed Stochastic RSI (%K and %D) aligned with closes (non-repainting)."""
+    rsis = calculate_rsi(closes, period=rsi_period)
+    raw_k: List[Optional[float]] = [None] * len(closes)
+
+    for i in range(len(rsis)):
+        if i + 1 < stoch_period:
+            continue
+        win = [r for r in rsis[i + 1 - stoch_period : i + 1] if r is not None]
+        if len(win) < max(4, stoch_period // 2) or rsis[i] is None:
+            continue
+        lo_r = min(win)
+        hi_r = max(win)
+        if hi_r - lo_r <= 1e-6:
+            raw_k[i] = 50.0
+        else:
+            raw_k[i] = round(((rsis[i] - lo_r) / (hi_r - lo_r)) * 100.0, 2)
+
+    k_vals: List[Optional[float]] = [None] * len(closes)
+    for i in range(len(raw_k)):
+        win_k = [v for v in raw_k[max(0, i + 1 - k_smooth) : i + 1] if v is not None]
+        if win_k and raw_k[i] is not None:
+            k_vals[i] = round(sum(win_k) / len(win_k), 2)
+
+    d_vals: List[Optional[float]] = [None] * len(closes)
+    for i in range(len(k_vals)):
+        win_d = [v for v in k_vals[max(0, i + 1 - d_smooth) : i + 1] if v is not None]
+        if win_d and k_vals[i] is not None:
+            d_vals[i] = round(sum(win_d) / len(win_d), 2)
+
+    return k_vals, d_vals
+
+
 def find_divergence_swings(
     candles: List[Dict[str, Any]],
     rsis: List[Optional[float]],
@@ -157,10 +196,31 @@ def detect_divergence(
     closes = [c.get("close", 0.0) for c in candles]
     if rsis is None or len(rsis) != len(closes):
         rsis = calculate_rsi(closes, period=14)
+    stoch_k, stoch_d = calculate_stoch_rsi(closes, rsi_period=14, stoch_period=14)
+    curr_rsi = rsis[-1] if rsis and rsis[-1] is not None else 50.0
+    curr_stoch_k = stoch_k[-1] if stoch_k and stoch_k[-1] is not None else None
+    curr_stoch_d = stoch_d[-1] if stoch_d and stoch_d[-1] is not None else None
+
+    stoch_cross_bull = bool(
+        curr_stoch_k is not None and curr_stoch_d is not None and len(stoch_k) >= 2 and stoch_k[-2] is not None and stoch_d[-2] is not None
+        and curr_stoch_k > curr_stoch_d and stoch_k[-2] <= stoch_d[-2] and curr_stoch_k < 55.0
+    )
+    stoch_cross_bear = bool(
+        curr_stoch_k is not None and curr_stoch_d is not None and len(stoch_k) >= 2 and stoch_k[-2] is not None and stoch_d[-2] is not None
+        and curr_stoch_k < curr_stoch_d and stoch_k[-2] >= stoch_d[-2] and curr_stoch_k > 45.0
+    )
 
     swing_highs, swing_lows = find_divergence_swings(candles, rsis, lookback=lookback)
     n = len(candles)
     latest_index = n - 1
+
+    def _enrich_div(res: Dict[str, Any]) -> Dict[str, Any]:
+        res["rsi_current"] = round(float(curr_rsi), 2) if curr_rsi is not None else 50.0
+        res["stoch_rsi_k"] = curr_stoch_k
+        res["stoch_rsi_d"] = curr_stoch_d
+        res["stoch_bullish_cross"] = stoch_cross_bull
+        res["stoch_bearish_cross"] = stoch_cross_bear
+        return res
 
     # 1. Check Hidden Bullish Divergence (Uptrend Continuation)
     # Price makes Higher Low (HL) while RSI makes Lower Low (LL)
@@ -175,7 +235,7 @@ def detect_divergence(
             if bars_ago <= max_recent_bars and min_bar_distance <= distance <= max_bar_distance:
                 # Price Higher Low & RSI Lower Low
                 if curr_l["price"] > prev_l["price"] and curr_l["rsi"] < prev_l["rsi"]:
-                    return {
+                    return _enrich_div({
                         "detected": True,
                         "type": "HIDDEN_BULLISH",
                         "bias": "BUY",
@@ -198,7 +258,7 @@ def detect_divergence(
                             "bars_between": distance,
                             "bars_ago": bars_ago,
                         },
-                    }
+                    })
 
     # 2. Check Hidden Bearish Divergence (Downtrend Continuation)
     # Price makes Lower High (LH) while RSI makes Higher High (HH)
@@ -213,7 +273,7 @@ def detect_divergence(
             if bars_ago <= max_recent_bars and min_bar_distance <= distance <= max_bar_distance:
                 # Price Lower High & RSI Higher High
                 if curr_h["price"] < prev_h["price"] and curr_h["rsi"] > prev_h["rsi"]:
-                    return {
+                    return _enrich_div({
                         "detected": True,
                         "type": "HIDDEN_BEARISH",
                         "bias": "SELL",
@@ -236,7 +296,7 @@ def detect_divergence(
                             "bars_between": distance,
                             "bars_ago": bars_ago,
                         },
-                    }
+                    })
 
     # 3. Check Regular Bullish Divergence (Reversal)
     # Price makes Lower Low (LL) while RSI makes Higher Low (HL)
@@ -250,7 +310,7 @@ def detect_divergence(
 
             if bars_ago <= max_recent_bars and min_bar_distance <= distance <= max_bar_distance:
                 if curr_l["price"] < prev_l["price"] and curr_l["rsi"] > prev_l["rsi"]:
-                    return {
+                    return _enrich_div({
                         "detected": True,
                         "type": "REGULAR_BULLISH",
                         "bias": "BUY",
@@ -273,7 +333,7 @@ def detect_divergence(
                             "bars_between": distance,
                             "bars_ago": bars_ago,
                         },
-                    }
+                    })
 
     # 4. Check Regular Bearish Divergence (Reversal)
     # Price makes Higher High (HH) while RSI makes Lower High (LH)
@@ -287,7 +347,7 @@ def detect_divergence(
 
             if bars_ago <= max_recent_bars and min_bar_distance <= distance <= max_bar_distance:
                 if curr_h["price"] > prev_h["price"] and curr_h["rsi"] < prev_h["rsi"]:
-                    return {
+                    return _enrich_div({
                         "detected": True,
                         "type": "REGULAR_BEARISH",
                         "bias": "SELL",
@@ -310,9 +370,39 @@ def detect_divergence(
                             "bars_between": distance,
                             "bars_ago": bars_ago,
                         },
-                    }
+                    })
 
-    return {
+    # 5. Stochastic RSI Reversal / Exhaustion Shift check when Stoch RSI swings diverge or turn from extremes
+    if stoch_cross_bull and curr_stoch_k is not None and curr_stoch_k <= 35.0:
+        return _enrich_div({
+            "detected": True,
+            "type": "STOCH_RSI_BULLISH_SHIFT",
+            "bias": "BUY",
+            "is_continuation": False,
+            "role": "SUPPORTING_CONFIRMATION",
+            "is_independent_trigger": False,
+            "pivot_confirmed": True,
+            "pivot_confirm_bars": lookback,
+            "description": f"Stochastic RSI Oversold Bullish Cross (%K={curr_stoch_k:.1f} > %D={curr_stoch_d:.1f})",
+            "grade_boost": 12,
+            "details": {"category": "STOCH_RSI_BULLISH_SHIFT", "rsi_curr": curr_rsi, "stoch_k": curr_stoch_k, "stoch_d": curr_stoch_d},
+        })
+    if stoch_cross_bear and curr_stoch_k is not None and curr_stoch_k >= 65.0:
+        return _enrich_div({
+            "detected": True,
+            "type": "STOCH_RSI_BEARISH_SHIFT",
+            "bias": "SELL",
+            "is_continuation": False,
+            "role": "SUPPORTING_CONFIRMATION",
+            "is_independent_trigger": False,
+            "pivot_confirmed": True,
+            "pivot_confirm_bars": lookback,
+            "description": f"Stochastic RSI Overbought Bearish Cross (%K={curr_stoch_k:.1f} < %D={curr_stoch_d:.1f})",
+            "grade_boost": 12,
+            "details": {"category": "STOCH_RSI_BEARISH_SHIFT", "rsi_curr": curr_rsi, "stoch_k": curr_stoch_k, "stoch_d": curr_stoch_d},
+        })
+
+    return _enrich_div({
         "detected": False,
         "type": "NONE",
         "bias": "NEUTRAL",
@@ -323,4 +413,4 @@ def detect_divergence(
         "description": "No significant divergence detected",
         "grade_boost": 0,
         "details": {},
-    }
+    })

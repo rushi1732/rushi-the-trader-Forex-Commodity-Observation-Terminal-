@@ -13,6 +13,7 @@ Standard library only, Python 3.8+ compatible.
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime, timezone
 from .pairs import to_pips, from_pips, get_pair_info
+from .profiles import get_instrument_profile
 
 
 def find_equal_highs_and_lows(
@@ -26,7 +27,8 @@ def find_equal_highs_and_lows(
     These act as liquidity magnets for stop hunts.
     """
     if pip_tolerance is None:
-        pip_tolerance = 40.0 if "BTC" in symbol else 3.0
+        prof = get_instrument_profile(symbol)
+        pip_tolerance = float(prof.get("eq_tolerance_pips", 3.0))
 
     if len(candles) < 10:
         return {"eqh": [], "eql": []}
@@ -124,15 +126,11 @@ def detect_liquidity_sweeps(
             levels_to_test.append({"type": "SSL", "price": candles[i]["low"], "index": i})
 
     # Instrument-aware minimum sweep depth when scanning full market structure
-    canon_sym = symbol.upper() if symbol else ""
+    prof_sw = get_instrument_profile(symbol or "XAU/USD")
     if key_levels or n < 50:
         min_sweep_pips = 0.5
-    elif "BTC" in canon_sym:
-        min_sweep_pips = 25.0
-    elif "XAU" in canon_sym or "JPY" in canon_sym:
-        min_sweep_pips = 2.0
     else:
-        min_sweep_pips = 1.5
+        min_sweep_pips = float(prof_sw.get("min_sweep_pips", 1.5))
     min_sep = 2 if (n >= 50 and not key_levels) else 1
 
     # Compute trailing ATR for sweep displacement confirmation

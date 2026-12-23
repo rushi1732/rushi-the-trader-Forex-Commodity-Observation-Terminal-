@@ -8,10 +8,183 @@ Standard library only, Python 3.8+ compatible.
 import argparse
 import json
 import os
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple, List
 
 from .pairs import normalize_symbol, get_pair_info, to_pips, from_pips
 from .data import INDICATIVE_DISCLAIMER
+
+
+def evaluate_smart_exit(
+    symbol: str,
+    side: str,
+    entry_price: float,
+    initial_sl: float,
+    current_sl: Optional[float],
+    tp1: Optional[float],
+    tp2: Optional[float],
+    tp3: Optional[float],
+    bar_high: float,
+    bar_low: float,
+    bar_close: float,
+    atr: Optional[float] = None,
+    swing_stop_level: Optional[float] = None,
+    opposite_structure_shift: bool = False,
+    momentum_exhaustion: bool = False,
+    be_trigger_r: float = 1.15,
+    trail_atr_mult: float = 1.6,
+    tp1_booked: bool = False,
+    tp2_booked: bool = False,
+    tp1_scale_pct: float = 0.50,
+    tp2_scale_pct: float = 0.30,
+) -> Dict[str, Any]:
+    """
+    Evaluate bar-by-bar institutional smart exit management:
+    1. Validated Breakeven stop lock (never premature before spread + buffer progression).
+    2. Partial profit booking at TP1 (50% default) and TP2 (30% default), trailing 20% runner.
+    3. Structure or ATR-based monotonic trailing Stop Loss after >= 1.35R gain.
+    4. Opposite structure shift (CHoCH / MSS) early defensive exit.
+    5. Momentum exhaustion tightening once >= 1.5R in profit.
+    """
+    canon = normalize_symbol(symbol)
+    info = get_pair_info(canon)
+    pip_size = float(info["pip_size"])
+    decimals = 3 if ("JPY" in canon and info["decimals"] == 2) else (5 if info["decimals"] == 4 else info["decimals"])
+    side_u = (side or "BUY").strip().upper()
+    is_long = side_u in ("BUY", "LONG")
+
+    risk_dist = abs(entry_price - initial_sl)
+    if risk_dist <= 0:
+        return {"action": "HOLD", "new_sl": current_sl, "realized_r_increment": 0.0}
+
+    sl_active = float(current_sl if current_sl is not None else initial_sl)
+    atr_val = float(atr if (atr and atr > 0) else (risk_dist * 0.45))
+    events: List[str] = []
+    realized_r_inc = 0.0
+    rem_weight = 1.0 - (tp1_scale_pct if tp1_booked else 0.0) - (tp2_scale_pct if tp2_booked else 0.0)
+    rem_weight = max(0.0, rem_weight)
+
+    # 1. Conservative Stop Loss check first
+    if is_long and bar_low <= sl_active:
+        stop_r = (sl_active - entry_price) / risk_dist
+        return {
+            "action": "CLOSE_ALL",
+            "reason": "BE_OR_TRAIL_STOP" if sl_active >= entry_price else "SL_HIT",
+            "exit_price": round(sl_active, decimals),
+            "new_sl": round(sl_active, decimals),
+            "realized_r_increment": round(rem_weight * stop_r, 3),
+            "tp1_booked": tp1_booked,
+            "tp2_booked": tp2_booked,
+            "events": ["Stop level touched"],
+        }
+    if not is_long and bar_high >= sl_active:
+        stop_r = (entry_price - sl_active) / risk_dist
+        return {
+            "action": "CLOSE_ALL",
+            "reason": "BE_OR_TRAIL_STOP" if sl_active <= entry_price else "SL_HIT",
+            "exit_price": round(sl_active, decimals),
+            "new_sl": round(sl_active, decimals),
+            "realized_r_increment": round(rem_weight * stop_r, 3),
+            "tp1_booked": tp1_booked,
+            "tp2_booked": tp2_booked,
+            "events": ["Stop level touched"],
+        }
+
+    # 2. Opposite Structure Shift defensive exit (only on confirmed close against trade)
+    if opposite_structure_shift:
+        close_r = ((bar_close - entry_price) if is_long else (entry_price - bar_close)) / risk_dist
+        return {
+            "action": "CLOSE_ALL",
+            "reason": "OPPOSITE_STRUCTURE_SHIFT",
+            "exit_price": round(bar_close, decimals),
+            "new_sl": round(sl_active, decimals),
+            "realized_r_increment": round(rem_weight * close_r, 3),
+            "tp1_booked": tp1_booked,
+            "tp2_booked": tp2_booked,
+            "events": ["Opposite CHoCH/MSS closed against position"],
+        }
+
+    # 3. Partial Profit Booking (TP1 -> TP2 -> TP3 runner)
+    if not tp1_booked and tp1 is not None:
+        hit_tp1 = (bar_high >= tp1) if is_long else (bar_low <= tp1)
+        if hit_tp1:
+            tp1_r = abs(tp1 - entry_price) / risk_dist
+            realized_r_inc += tp1_scale_pct * tp1_r
+            rem_weight = max(0.0, rem_weight - tp1_scale_pct)
+            tp1_booked = True
+            events.append(f"Partial TP1 booked ({int(tp1_scale_pct * 100)}% at {tp1_r:.1f}R)")
+            # Lock at least validated breakeven + buffer upon TP1 partial hit
+            lock_buf = max(pip_size * 1.5, risk_dist * 0.25)
+            candidate_be = (entry_price + lock_buf) if is_long else (entry_price - lock_buf)
+            if (is_long and candidate_be > sl_active) or (not is_long and candidate_be < sl_active):
+                sl_active = candidate_be
+
+    if not tp2_booked and tp2 is not None:
+        hit_tp2 = (bar_high >= tp2) if is_long else (bar_low <= tp2)
+        if hit_tp2:
+            tp2_r = abs(tp2 - entry_price) / risk_dist
+            realized_r_inc += tp2_scale_pct * tp2_r
+            rem_weight = max(0.0, rem_weight - tp2_scale_pct)
+            tp2_booked = True
+            events.append(f"Partial TP2 booked ({int(tp2_scale_pct * 100)}% at {tp2_r:.1f}R)")
+
+    if tp3 is not None and ((is_long and bar_high >= tp3) or (not is_long and bar_low <= tp3)):
+        tp3_r = abs(tp3 - entry_price) / risk_dist
+        realized_r_inc += rem_weight * tp3_r
+        events.append(f"TP3 runner target reached ({tp3_r:.1f}R)")
+        return {
+            "action": "CLOSE_ALL",
+            "reason": "TP3_HIT",
+            "exit_price": round(tp3, decimals),
+            "new_sl": round(sl_active, decimals),
+            "realized_r_increment": round(realized_r_inc, 3),
+            "tp1_booked": True,
+            "tp2_booked": True,
+            "events": events,
+        }
+
+    # 4. Validated Breakeven + ATR/Structure Trailing Stop
+    fav_r = (((max(bar_high, bar_close) - entry_price) if is_long else (entry_price - min(bar_low, bar_close))) / risk_dist)
+    close_r = ((bar_close - entry_price) if is_long else (entry_price - bar_close)) / risk_dist
+    be_buf = max(pip_size * float(info.get("default_spread", 1.0)), pip_size * 1.0)
+
+    if fav_r >= be_trigger_r and close_r >= max(0.50, be_trigger_r * 0.55):
+        be_px = (entry_price + be_buf) if is_long else (entry_price - be_buf)
+        if (is_long and be_px > sl_active) or (not is_long and be_px < sl_active):
+            sl_active = be_px
+            events.append(f"Breakeven validated at {be_trigger_r:.2f}R")
+
+    if fav_r >= 1.35:
+        eff_mult = 0.85 if (momentum_exhaustion and fav_r >= 1.5) else trail_atr_mult
+        if is_long:
+            atr_trail = bar_close - (atr_val * eff_mult)
+            if swing_stop_level is not None and swing_stop_level < bar_close:
+                trail_cand = max(atr_trail, swing_stop_level - pip_size)
+            else:
+                trail_cand = atr_trail
+            if trail_cand > sl_active and trail_cand < bar_close:
+                sl_active = trail_cand
+                events.append("Trailing SL raised" + (" (momentum exhaustion tighten)" if momentum_exhaustion else ""))
+        else:
+            atr_trail = bar_close + (atr_val * eff_mult)
+            if swing_stop_level is not None and swing_stop_level > bar_close:
+                trail_cand = min(atr_trail, swing_stop_level + pip_size)
+            else:
+                trail_cand = atr_trail
+            if trail_cand < sl_active and trail_cand > bar_close:
+                sl_active = trail_cand
+                events.append("Trailing SL lowered" + (" (momentum exhaustion tighten)" if momentum_exhaustion else ""))
+
+    action = "PARTIAL_BOOKED" if (realized_r_inc > 0) else "HOLD"
+    return {
+        "action": action,
+        "reason": events[-1] if events else "HOLD",
+        "new_sl": round(sl_active, decimals),
+        "realized_r_increment": round(realized_r_inc, 3),
+        "tp1_booked": tp1_booked,
+        "tp2_booked": tp2_booked,
+        "is_breakeven": bool((is_long and sl_active >= entry_price) or (not is_long and sl_active <= entry_price)),
+        "events": events,
+    }
 
 
 def plan_exit(

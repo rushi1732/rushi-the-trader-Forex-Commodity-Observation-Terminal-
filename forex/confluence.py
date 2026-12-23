@@ -12,6 +12,8 @@ Standard library only, Python 3.8+ compatible.
 """
 
 from typing import Dict, List, Optional, Any
+from .profiles import get_instrument_profile, DEFAULT_DUAL_ENGINE_WEIGHTS
+from .pairs import to_pips
 
 
 DEFAULT_STRATEGY_WEIGHTS: Dict[str, float] = {
@@ -847,4 +849,491 @@ def evaluate_trade_eligibility(
         "checks": checks,
         "final_eligibility": elig_status,
         "rejection_reasons": rejections,
+    }
+
+
+def _ema_series_local(values: List[float], period: int) -> List[Optional[float]]:
+    if len(values) < period or period <= 0:
+        return [None] * len(values)
+    out: List[Optional[float]] = [None] * (period - 1)
+    sma = sum(values[:period]) / period
+    out.append(sma)
+    k = 2.0 / (period + 1.0)
+    ema = sma
+    for val in values[period:]:
+        ema = (val * k) + (ema * (1.0 - k))
+        out.append(ema)
+    return out
+
+
+def compute_dual_strategy_context(
+    symbol: str,
+    candles: List[Dict[str, Any]],
+    current_price: float,
+    atr: float,
+    div_data: Optional[Dict[str, Any]] = None,
+    profile: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Compute early-entry momentum, EMA 20/50/200 stack, pullback exhaustion,
+    move extension distance, and tick-volume confirmation cleanly without repainting.
+    """
+    prof = profile or get_instrument_profile(symbol, current_price=current_price, atr_price=atr)
+    n = len(candles or [])
+    if n < 10:
+        return {
+            "ema9": None, "ema20": None, "ema50": None, "ema200": None,
+            "trend_ema_bull": False, "trend_ema_bear": False,
+            "momentum_dir": "NEUTRAL", "momentum_strength": 0.0,
+            "momentum_accel_bull": False, "momentum_accel_bear": False,
+            "pullback_exhaustion_bull": False, "pullback_exhaustion_bear": False,
+            "extension_ema20_atr": 0.0,
+            "is_overextended_bull": False, "is_overextended_bear": False,
+            "volume_available": False, "volume_confirmed": False, "relative_volume": 1.0,
+        }
+
+    closes = [float(c["close"]) for c in candles]
+    atr_safe = max(prof["pip_size"] * 1.5, float(atr or 0.0))
+
+    e9_s = _ema_series_local(closes, 9)
+    e20_s = _ema_series_local(closes, 20)
+    e50_s = _ema_series_local(closes, 50)
+    e200_s = _ema_series_local(closes, 200 if n >= 200 else (100 if n >= 100 else 50))
+
+    ema9 = e9_s[-1]
+    ema20 = e20_s[-1]
+    ema50 = e50_s[-1]
+    ema200 = e200_s[-1]
+
+    ema20_prev = e20_s[-4] if n >= 24 and e20_s[-4] is not None else ema20
+    ema20_rising = bool(ema20 and ema20_prev and ema20 > ema20_prev)
+    ema20_falling = bool(ema20 and ema20_prev and ema20 < ema20_prev)
+
+    trend_ema_bull = bool(
+        ema20 is not None
+        and ((ema50 is not None and current_price > ema50 and ema20 >= ema50 - atr_safe * 0.15)
+             or (ema50 is None and current_price > ema20 and ema20_rising))
+    )
+    trend_ema_bear = bool(
+        ema20 is not None
+        and ((ema50 is not None and current_price < ema50 and ema20 <= ema50 + atr_safe * 0.15)
+             or (ema50 is None and current_price < ema20 and ema20_falling))
+    )
+
+    # Multi-bar rate of change & momentum acceleration (early detection without waiting on slow 15m EMA crosses)
+    roc3 = (closes[-1] - closes[max(0, n - 4)]) / atr_safe
+    roc8 = (closes[-1] - closes[max(0, n - 9)]) / atr_safe
+    prev_roc3 = ((closes[max(0, n - 4)] - closes[max(0, n - 7)]) / atr_safe) if n >= 8 else roc3
+
+    c_last = candles[-1]
+    c_rng = max(1e-6, float(c_last["high"]) - float(c_last["low"]))
+    c_body = float(c_last["close"]) - float(c_last["open"])
+    body_ratio = abs(c_body) / c_rng
+
+    div_d = div_data or {}
+    rsi_val = float(div_d.get("rsi_current", 50.0) or 50.0)
+    stoch_k = div_d.get("stoch_rsi_k")
+    stoch_bull = bool(div_d.get("stoch_bullish_cross")) or (stoch_k is not None and stoch_k > 45 and roc3 > 0.3)
+    stoch_bear = bool(div_d.get("stoch_bearish_cross")) or (stoch_k is not None and stoch_k < 55 and roc3 < -0.3)
+
+    mom_bull_score = 0.0
+    mom_bear_score = 0.0
+    if roc3 >= 0.40:
+        mom_bull_score += 40.0
+    if roc8 >= 0.80:
+        mom_bull_score += 25.0
+    if c_body > 0 and body_ratio >= 0.35:
+        mom_bull_score += 20.0
+    if rsi_val >= 52.0 or stoch_bull:
+        mom_bull_score += 15.0
+
+    if roc3 <= -0.40:
+        mom_bear_score += 40.0
+    if roc8 <= -0.80:
+        mom_bear_score += 25.0
+    if c_body < 0 and body_ratio >= 0.35:
+        mom_bear_score += 20.0
+    if rsi_val <= 48.0 or stoch_bear:
+        mom_bear_score += 15.0
+
+    mom_dir = "BULLISH" if mom_bull_score >= mom_bear_score + 15 else ("BEARISH" if mom_bear_score >= mom_bull_score + 15 else "NEUTRAL")
+    mom_accel_bull = bool(roc3 > 0.45 and roc3 > prev_roc3 and c_body >= atr_safe * 0.20)
+    mom_accel_bear = bool(roc3 < -0.45 and roc3 < prev_roc3 and c_body <= -atr_safe * 0.20)
+
+    # Pullback exhaustion: 2-4 corrective candles decelerating followed by impulse reclaim
+    pb_exh_bull = False
+    pb_exh_bear = False
+    if n >= 6:
+        b1 = candles[-2]
+        b2 = candles[-3]
+        b3 = candles[-4]
+        prev_reds = [max(0.0, b["open"] - b["close"]) for b in (b3, b2, b1)]
+        prev_greens = [max(0.0, b["close"] - b["open"]) for b in (b3, b2, b1)]
+        lower_wick_last = min(c_last["open"], c_last["close"]) - c_last["low"]
+        upper_wick_last = c_last["high"] - max(c_last["open"], c_last["close"])
+
+        if (b2["close"] < b2["open"] or b1["close"] < b1["open"]) and (c_body >= atr_safe * 0.18 or lower_wick_last >= c_rng * 0.40):
+            if c_last["close"] > b1["close"] and prev_reds[-1] <= max(prev_reds[0], atr_safe * 0.8):
+                pb_exh_bull = True
+        if (b2["close"] > b2["open"] or b1["close"] > b1["open"]) and (-c_body >= atr_safe * 0.18 or upper_wick_last >= c_rng * 0.40):
+            if c_last["close"] < b1["close"] and prev_greens[-1] <= max(prev_greens[0], atr_safe * 0.8):
+                pb_exh_bear = True
+
+    # Move Extension Guard: avoid chasing late entries far stretched from EMA-20
+    ext_ema20 = ((current_price - ema20) / atr_safe) if ema20 else 0.0
+    max_ext = float(prof.get("max_ema20_extension_atr", 2.6))
+    is_overext_bull = bool(ema20 and ext_ema20 > max_ext)
+    is_overext_bear = bool(ema20 and (-ext_ema20) > max_ext)
+
+    # Tick-volume confirmation (honest: unavailable when feed returns all-zero volume)
+    vols = [float(c.get("volume") or 0.0) for c in candles[-21:]]
+    pos_vols = [v for v in vols if v > 0]
+    vol_avail = len(pos_vols) >= 10
+    if vol_avail:
+        avg_vol = sum(pos_vols[:-1] or pos_vols) / max(1, len(pos_vols[:-1] or pos_vols))
+        last_vol = float(candles[-1].get("volume") or 0.0)
+        rel_vol = round(last_vol / max(1e-6, avg_vol), 2) if avg_vol > 0 else 1.0
+        vol_conf = rel_vol >= 0.85
+    else:
+        rel_vol = 1.0
+        vol_conf = False
+
+    return {
+        "ema9": round(ema9, 5) if ema9 is not None else None,
+        "ema20": round(ema20, 5) if ema20 is not None else None,
+        "ema50": round(ema50, 5) if ema50 is not None else None,
+        "ema200": round(ema200, 5) if ema200 is not None else None,
+        "trend_ema_bull": trend_ema_bull,
+        "trend_ema_bear": trend_ema_bear,
+        "momentum_dir": mom_dir,
+        "momentum_strength": round(max(mom_bull_score, mom_bear_score), 1),
+        "momentum_bull_score": round(mom_bull_score, 1),
+        "momentum_bear_score": round(mom_bear_score, 1),
+        "momentum_accel_bull": mom_accel_bull,
+        "momentum_accel_bear": mom_accel_bear,
+        "pullback_exhaustion_bull": pb_exh_bull,
+        "pullback_exhaustion_bear": pb_exh_bear,
+        "extension_ema20_atr": round(ext_ema20, 2),
+        "is_overextended_bull": is_overext_bull,
+        "is_overextended_bear": is_overext_bear,
+        "volume_available": vol_avail,
+        "volume_confirmed": vol_conf,
+        "relative_volume": rel_vol,
+        "rsi_current": round(rsi_val, 2),
+        "stoch_rsi_k": stoch_k,
+    }
+
+
+def score_dual_strategy_models(
+    *,
+    symbol: str,
+    candles: List[Dict[str, Any]],
+    current_price: float,
+    atr: float,
+    smc_data: Dict[str, Any],
+    mtf_data: Dict[str, Any],
+    liq_data: Dict[str, Any],
+    fib_data: Dict[str, Any],
+    ict_data: Dict[str, Any],
+    div_data: Dict[str, Any],
+    regime_data: Dict[str, Any],
+    dual_ctx: Dict[str, Any],
+    entry_zone_val: Dict[str, Any],
+    spread_ok: bool,
+    bull_entry_ready: bool,
+    bear_entry_ready: bool,
+    profile: Dict[str, Any],
+    custom_weights: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    """
+    Transparent 7-component weighted confluence model separated cleanly into:
+    - Trend Following BUY & SELL scores
+    - Reversal Detection BUY & SELL scores
+    - Non-correlated composite scores mapped to HIGH QUALITY / VALID SETUP / NO TRADE
+    (Never presented as a win probability.)
+    """
+    w = dict(DEFAULT_DUAL_ENGINE_WEIGHTS)
+    if custom_weights:
+        for k in list(w.keys()):
+            if k in custom_weights:
+                try:
+                    w[k] = float(custom_weights[k])
+                except (TypeError, ValueError):
+                    pass
+    tot_w = sum(w.values()) or 100.0
+    w = {k: (v / tot_w) * 100.0 for k, v in w.items()}
+
+    struct = smc_data.get("structure") or {}
+    latest_bos = struct.get("latest_bos") or {}
+    latest_choch = struct.get("latest_choch") or {}
+    smc_trend = smc_data.get("trend", "NEUTRAL")
+    sweeps = liq_data.get("sweeps") or {}
+    bull_sweep = bool(sweeps.get("has_bullish_sweep"))
+    bear_sweep = bool(sweeps.get("has_bearish_sweep"))
+    in_bull_zone = bool(entry_zone_val.get("inside_bullish_zone"))
+    in_bear_zone = bool(entry_zone_val.get("inside_bearish_zone"))
+
+    htf_dir = mtf_data.get("htf_direction") or mtf_data.get("htf_bias", "NEUTRAL")
+    intra_dir = mtf_data.get("intraday_direction", "NEUTRAL")
+    etf_dir = mtf_data.get("etf_direction") or mtf_data.get("etf_bias", "NEUTRAL")
+    reg_cat = str(regime_data.get("regime_category") or "TRENDING")
+    abn_vol = bool(regime_data.get("is_abnormal_volatility"))
+
+    def _calc_side_scores(side: str) -> Dict[str, Any]:
+        is_b = side == "BULLISH"
+        dir_lbl = "BULLISH" if is_b else "BEARISH"
+
+        # 1. Market Structure (20%) - distinct Trend vs Reversal structure score
+        trend_struct = 0.0
+        rev_struct = 0.0
+        if smc_trend == dir_lbl:
+            trend_struct += 0.55
+        if latest_bos.get("direction") == dir_lbl:
+            trend_struct += 0.45
+        if latest_choch.get("direction") == dir_lbl:
+            rev_struct += 0.70
+            trend_struct = max(trend_struct, 0.45)
+        if smc_trend == dir_lbl and latest_choch.get("direction") == dir_lbl:
+            rev_struct = min(1.0, rev_struct + 0.30)
+
+        # 2. Trend & MTF Context (20%)
+        mtf_pts = 0.0
+        if (dual_ctx["trend_ema_bull"] if is_b else dual_ctx["trend_ema_bear"]):
+            mtf_pts += 0.40
+        if htf_dir == dir_lbl:
+            mtf_pts += 0.35
+        elif htf_dir == "NEUTRAL":
+            mtf_pts += 0.15
+        if intra_dir == dir_lbl:
+            mtf_pts += 0.25
+        elif etf_dir == dir_lbl:
+            mtf_pts += 0.15
+
+        # Counter-trend penalty on Trend Following; mild guard on Reversal
+        rev_mtf = 0.55 if (intra_dir == dir_lbl or etf_dir == dir_lbl) else (0.35 if htf_dir == "NEUTRAL" else 0.15)
+        if htf_dir not in (dir_lbl, "NEUTRAL"):
+            mtf_pts = max(0.0, mtf_pts - 0.30)
+
+        # 3. Momentum (15%)
+        mom_raw = (dual_ctx["momentum_bull_score"] if is_b else dual_ctx["momentum_bear_score"]) / 100.0
+        if (dual_ctx["momentum_accel_bull"] if is_b else dual_ctx["momentum_accel_bear"]):
+            mom_raw = min(1.0, mom_raw + 0.20)
+        if (dual_ctx["pullback_exhaustion_bull"] if is_b else dual_ctx["pullback_exhaustion_bear"]):
+            mom_raw = min(1.0, mom_raw + 0.20)
+
+        # 4. Liquidity / ICT / SMC Zone (15%) - deduplicated (any valid OB/FVG/OTE/Sweep cluster contributes once cleanly)
+        has_zone = in_bull_zone if is_b else in_bear_zone
+        has_sw = bull_sweep if is_b else bear_sweep
+        div_match = div_data.get("detected") and div_data.get("bias") == ("BUY" if is_b else "SELL")
+        kz_active = bool((ict_data.get("killzones") or {}).get("is_killzone_active"))
+        liq_trend = 0.0
+        if has_zone:
+            liq_trend += 0.65
+        elif (fib_data.get("zone") == ("DISCOUNT" if is_b else "PREMIUM")):
+            liq_trend += 0.35
+        if has_sw or kz_active:
+            liq_trend = min(1.0, liq_trend + 0.35)
+
+        liq_rev = 0.0
+        if has_sw:
+            liq_rev += 0.55
+        if has_zone:
+            liq_rev = min(1.0, liq_rev + 0.30)
+        if div_match:
+            liq_rev = min(1.0, liq_rev + 0.35)
+
+        # 5. Entry Confirmation (15%)
+        entry_ready = bull_entry_ready if is_b else bear_entry_ready
+        over_ext = dual_ctx["is_overextended_bull"] if is_b else dual_ctx["is_overextended_bear"]
+        entry_pts = 1.0 if (entry_ready and not over_ext) else (0.35 if has_zone and not over_ext else 0.0)
+
+        # 6. Volatility & Regime (10%)
+        if abn_vol or not spread_ok:
+            vol_reg = 0.0
+        elif reg_cat in ("TRENDING", "BREAKOUT"):
+            vol_reg = 1.0
+        elif reg_cat == "HIGH VOLATILITY":
+            vol_reg = 0.70
+        elif reg_cat == "TRANSITION":
+            vol_reg = 0.75
+        else:
+            vol_reg = 0.55  # Range / Low Vol penalizes trend chasing smoothly
+
+        # 7. Volume Confirmation (5%)
+        if dual_ctx["volume_available"]:
+            vol_pts = 1.0 if dual_ctx["volume_confirmed"] else 0.35
+        else:
+            vol_pts = 0.60  # Neutral baseline when broker tick volume is unprovided
+
+        trend_total = round(
+            w["market_structure"] * trend_struct
+            + w["trend_mtf"] * min(1.0, mtf_pts)
+            + w["momentum"] * mom_raw
+            + w["liquidity_ict_smc"] * liq_trend
+            + w["entry_confirmation"] * entry_pts
+            + w["volatility_regime"] * vol_reg
+            + w["volume_confirmation"] * vol_pts,
+            1,
+        )
+        rev_total = round(
+            w["market_structure"] * rev_struct
+            + w["trend_mtf"] * rev_mtf
+            + w["momentum"] * max(mom_raw, 0.45 if div_match else 0.0)
+            + w["liquidity_ict_smc"] * liq_rev
+            + w["entry_confirmation"] * entry_pts
+            + w["volatility_regime"] * (0.85 if reg_cat in ("TRANSITION", "RANGE / CONSOLIDATION") else vol_reg * 0.8)
+            + w["volume_confirmation"] * vol_pts,
+            1,
+        )
+
+        # Classify best active strategy type cleanly without overstating probability
+        best_type = "TREND" if trend_total >= rev_total else "REVERSAL"
+        best_score = max(trend_total, rev_total)
+        hq_thr = float(profile.get("high_quality_threshold", 74.0))
+        val_thr = float(profile.get("valid_setup_threshold", 58.0))
+        if best_score >= hq_thr and entry_ready and not over_ext:
+            quality = "HIGH QUALITY"
+        elif best_score >= val_thr and not over_ext:
+            quality = "VALID SETUP"
+        else:
+            quality = "NO TRADE"
+
+        return {
+            "trend_score": int(round(trend_total)),
+            "reversal_score": int(round(rev_total)),
+            "score": int(round(best_score)),
+            "strategy_type": best_type if best_score >= val_thr else "NONE",
+            "quality": quality,
+            "components": {
+                "market_structure": round(w["market_structure"] * (trend_struct if best_type == "TREND" else rev_struct), 1),
+                "trend_mtf": round(w["trend_mtf"] * (min(1.0, mtf_pts) if best_type == "TREND" else rev_mtf), 1),
+                "momentum": round(w["momentum"] * mom_raw, 1),
+                "liquidity_ict_smc": round(w["liquidity_ict_smc"] * (liq_trend if best_type == "TREND" else liq_rev), 1),
+                "entry_confirmation": round(w["entry_confirmation"] * entry_pts, 1),
+                "volatility_regime": round(w["volatility_regime"] * vol_reg, 1),
+                "volume_confirmation": round(w["volume_confirmation"] * vol_pts, 1),
+            },
+        }
+
+    buy_eval = _calc_side_scores("BULLISH")
+    sell_eval = _calc_side_scores("BEARISH")
+
+    return {
+        "weights": {k: round(v, 2) for k, v in w.items()},
+        "buy": buy_eval,
+        "sell": sell_eval,
+        "buy_score": buy_eval["score"],
+        "sell_score": sell_eval["score"],
+        "trend_buy_score": buy_eval["trend_score"],
+        "trend_sell_score": sell_eval["trend_score"],
+        "reversal_buy_score": buy_eval["reversal_score"],
+        "reversal_sell_score": sell_eval["reversal_score"],
+        "is_probability_claim": False,
+        "score_disclaimer": "Weighted multi-factor confluence score (0-100); measures technical alignment, not guaranteed win probability.",
+    }
+
+
+def build_signal_rejection_diagnostics(
+    *,
+    signal_side: str,
+    market_direction: str,
+    regime_data: Dict[str, Any],
+    mtf_data: Dict[str, Any],
+    smc_data: Dict[str, Any],
+    liq_data: Dict[str, Any],
+    dual_ctx: Dict[str, Any],
+    dual_scores: Dict[str, Any],
+    buy_reasons: List[str],
+    sell_reasons: List[str],
+    buy_sl_valid: str,
+    sell_sl_valid: str,
+    buy_entry_status: str,
+    sell_entry_status: str,
+) -> Dict[str, Any]:
+    """
+    Build structured BUY & SELL signal rejection diagnostics answering explicitly:
+    - Market direction & regime
+    - Separate BUY & SELL scores + strategy type + quality
+    - Per-side Structure, Momentum, Liquidity, Entry Confirmation, SL Validation
+    - Exact human-readable rejection reason whenever NO SIGNAL
+    """
+    struct = (smc_data or {}).get("structure") or {}
+    latest_bos = struct.get("latest_bos") or {}
+    latest_choch = struct.get("latest_choch") or {}
+    sweeps = (liq_data or {}).get("sweeps") or {}
+
+    def _side_diag(side: str, d_eval: Dict[str, Any], reasons: List[str], sl_st: str, entry_st: str) -> Dict[str, Any]:
+        is_confirmed = (signal_side == side)
+        dir_u = "BULLISH" if side == "BUY" else "BEARISH"
+        struct_txt = (
+            f"CHoCH {dir_u} confirmed"
+            if latest_choch.get("direction") == dir_u
+            else (
+                f"BOS {dir_u} confirmed"
+                if latest_bos.get("direction") == dir_u
+                else f"Swing Trend: {struct.get('trend', 'NEUTRAL')}"
+            )
+        )
+        if (side == "BUY" and dual_ctx.get("momentum_accel_bull")) or (side == "SELL" and dual_ctx.get("momentum_accel_bear")):
+            mom_txt = "Strong (Accelerating)"
+        elif dual_ctx.get("momentum_dir") == dir_u:
+            mom_txt = "Aligned"
+        elif (side == "BUY" and dual_ctx.get("pullback_exhaustion_bull")) or (side == "SELL" and dual_ctx.get("pullback_exhaustion_bear")):
+            mom_txt = "Pullback Exhaustion Turning"
+        else:
+            mom_txt = f"Opposing/Neutral ({dual_ctx.get('momentum_dir', 'NEUTRAL')})"
+
+        sw_flag = sweeps.get("has_bullish_sweep") if side == "BUY" else sweeps.get("has_bearish_sweep")
+        liq_txt = "Confirmed Sweep + Reclaim" if sw_flag else ("Volume/Zone Proxy Active" if d_eval["components"]["liquidity_ict_smc"] >= 7.0 else "Not confirmed")
+
+        clean_reasons = []
+        seen = set()
+        for r in reasons:
+            if r and r not in seen:
+                seen.add(r)
+                clean_reasons.append(r)
+
+        if is_confirmed:
+            primary_reason = f"{side} confirmed ({d_eval['strategy_type']} | {d_eval['quality']})"
+        elif clean_reasons:
+            primary_reason = clean_reasons[0]
+        else:
+            primary_reason = f"{side} score {d_eval['score']} below setup threshold or missing confirmation"
+
+        return {
+            "side": side,
+            "status": "CONFIRMED" if is_confirmed else "REJECTED",
+            "strategy_type": d_eval["strategy_type"],
+            "quality": d_eval["quality"],
+            "score": d_eval["score"],
+            "trend_score": d_eval["trend_score"],
+            "reversal_score": d_eval["reversal_score"],
+            "trend": market_direction,
+            "structure": struct_txt,
+            "momentum": mom_txt,
+            "liquidity": liq_txt,
+            "entry_confirmation": entry_st,
+            "volume": f"{dual_ctx.get('relative_volume', 1.0):.2f}x avg" if dual_ctx.get("volume_available") else "Unavailable",
+            "sl_validation": sl_st,
+            "reason": primary_reason,
+            "reasons": clean_reasons,
+        }
+
+    buy_diag = _side_diag("BUY", dual_scores["buy"], buy_reasons, buy_sl_valid, buy_entry_status)
+    sell_diag = _side_diag("SELL", dual_scores["sell"], sell_reasons, sell_sl_valid, sell_entry_status)
+
+    summary_lines = [
+        f"BUY: {buy_diag['status']} | Score: {buy_diag['score']} ({buy_diag['strategy_type']} / {buy_diag['quality']}) | Reason: {buy_diag['reason']}",
+        f"SELL: {sell_diag['status']} | Score: {sell_diag['score']} ({sell_diag['strategy_type']} / {sell_diag['quality']}) | Reason: {sell_diag['reason']}",
+    ]
+
+    return {
+        "market_direction": market_direction,
+        "regime": regime_data.get("regime", "Range / Consolidation"),
+        "regime_category": regime_data.get("regime_category", "RANGE / CONSOLIDATION"),
+        "mtf_alignment": f"{mtf_data.get('htf_bias', 'NEUTRAL')} / {mtf_data.get('itf_bias', 'NEUTRAL')} / {mtf_data.get('etf_bias', 'NEUTRAL')} ({mtf_data.get('alignment_score', 0):.0f}%)",
+        "final_decision": signal_side if signal_side in ("BUY", "SELL") else "NO SIGNAL",
+        "buy": buy_diag,
+        "sell": sell_diag,
+        "summary_text": " || ".join(summary_lines),
     }
